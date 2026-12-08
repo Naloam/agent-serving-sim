@@ -50,7 +50,11 @@ from ass.scheduler.serving import ServingConfig, ServingSim
 from ass.viz.plots import plot_sweep
 from ass.workload.loaders import real_tokens_trace_from_csv
 from ass.workload.schema import read_trace
-from exp012_real_arrival_replay import compose_session_replay, load_windows
+from exp012_real_arrival_replay import (
+    compose_session_replay,
+    load_windows,
+    read_session_trace,
+)
 
 ADMISSIONS = (
     ("fifo", lambda: FIFOAdmission()),
@@ -115,8 +119,8 @@ def main(argv: list[str] | None = None) -> int:
     out_dir = Path(args.out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
 
+    session_trace = read_session_trace(args.session_trace)
     windows = load_windows(Path(args.azure), Path(args.window_dir))
-    session_trace = read_trace(args.session_trace)
     tokens_csv = Path(args.window_dir) / "burst_tokens.csv"
 
     scenarios: list[tuple[str, str, list]] = []

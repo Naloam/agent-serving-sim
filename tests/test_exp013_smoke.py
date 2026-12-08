@@ -1,11 +1,13 @@
-"""Run experiment 013's CLI in CI without downloading the Azure trace."""
+"""Exercise real-arrival replay CLIs without downloading the Azure trace."""
 
 import csv
 import json
 import math
-from pathlib import Path
 import subprocess
 import sys
+from pathlib import Path
+
+import pytest
 
 from ass.workload.schema import PromptBreakdown, TraceRequest, write_trace
 
@@ -81,3 +83,36 @@ def test_exp013_cli_with_synthetic_windows(tmp_path: Path) -> None:
     with (out / "exp013_summary.csv").open(encoding="utf-8", newline="") as handle:
         csv_rows = list(csv.DictReader(handle))
     assert csv_rows == [{key: str(value) for key, value in row.items()} for row in rows]
+
+
+@pytest.mark.parametrize(
+    "script_name",
+    ["exp012_real_arrival_replay.py", "exp013_prefix_aware_admission.py"],
+)
+def test_session_replay_cli_rejects_empty_trace(tmp_path: Path, script_name: str) -> None:
+    windows = tmp_path / "windows"
+    windows.mkdir()
+    (windows / "calm.txt").write_text("0\n1\n", encoding="utf-8")
+    (windows / "burst.txt").write_text("0\n0.001\n", encoding="utf-8")
+    empty_trace = tmp_path / "empty.jsonl"
+    empty_trace.write_text("\n", encoding="utf-8")
+
+    script = Path(__file__).resolve().parents[1] / "experiments" / script_name
+    result = subprocess.run(
+        [
+            sys.executable, str(script),
+            "--session-trace", str(empty_trace),
+            "--window-dir", str(windows),
+            "--out-dir", str(tmp_path / "results"),
+        ],
+        cwd=tmp_path,
+        capture_output=True,
+        text=True,
+        timeout=15,
+        check=False,
+    )
+    assert result.returncode == 1
+    assert f"no session requests in {empty_trace}" in result.stderr
+    assert "Traceback" not in result.stderr
+    assert not list((tmp_path / "results").glob("*.json"))
+    assert not list((tmp_path / "results").glob("*.csv"))

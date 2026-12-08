@@ -200,6 +200,14 @@ def load_windows(azure_csv: Path, window_dir: Path) -> dict[str, list[float]]:
 # 负载组合：Azure 到达 × coding.jsonl 会话结构（循环改名，think_time 归零）
 # ----------------------------------------------------------------------------
 
+def read_session_trace(path: str | Path) -> list[TraceRequest]:
+    """拒绝空会话文件，避免循环回放无法推进。"""
+    trace = read_trace(path)
+    if not trace:
+        raise SystemExit(f"no session requests in {path}")
+    return trace
+
+
 def compose_session_replay(
     arrivals: list[float], session_trace: list[TraceRequest]
 ) -> list[TraceRequest]:
@@ -252,6 +260,7 @@ def main(argv: list[str] | None = None) -> int:
     out_dir = Path(args.out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
 
+    session_trace = read_session_trace(args.session_trace) if args.mode == "sessions" else []
     windows = load_windows(Path(args.azure), Path(args.window_dir))
     if args.smoke:
         windows = {name: arr[:800] for name, arr in windows.items()}
@@ -260,7 +269,6 @@ def main(argv: list[str] | None = None) -> int:
 
     rows: list[dict] = []
     regimes = ("burst",) if args.mode == "tokens" else ("calm", "burst")
-    session_trace = read_trace(args.session_trace) if args.mode == "sessions" else []
 
     for regime in regimes:
         arrivals = windows[regime]
