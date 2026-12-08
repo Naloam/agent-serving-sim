@@ -42,6 +42,7 @@ from __future__ import annotations
 import argparse
 import csv
 import json
+import math
 import sys
 from pathlib import Path
 
@@ -179,20 +180,25 @@ def derive_windows(azure_csv: Path, window_dir: Path) -> dict[str, list[float]]:
 
 
 def load_windows(azure_csv: Path, window_dir: Path) -> dict[str, list[float]]:
-    """优先读缓存的窗口 txt；缺失且源 CSV 存在时重新推导。"""
+    """仅复用完整且有效的到达窗口；否则从源 CSV 重建。"""
     windows: dict[str, list[float]] = {}
+    bad_paths: list[str] = []
     for name in ("burst", "calm"):
         cache = window_dir / f"{name}.txt"
-        if cache.exists():
-            windows[name] = [float(line) for line in
-                             cache.read_text(encoding="utf-8").split() if line]
-    if len(windows) == 2:  # 两窗口齐备才可复用，残缺缓存一律重推
+        try:
+            arrivals = [float(value) for value in cache.read_text(encoding="utf-8").split()]
+        except (FileNotFoundError, ValueError):
+            arrivals = []
+        if arrivals and all(math.isfinite(value) and value >= 0 for value in arrivals):
+            windows[name] = arrivals
+        else:
+            bad_paths.append(str(cache))
+    if not bad_paths:
         return windows
-    if windows:
-        print(f"[warn] partial window cache under {window_dir}; re-deriving from {azure_csv}")
+    problem = f"window cache missing or invalid: {', '.join(bad_paths)}"
     if not azure_csv.exists():
-        raise SystemExit(f"window cache missing under {window_dir} and azure csv not "
-                         f"found at {azure_csv}; download it first (see README)")
+        raise SystemExit(f"{problem}; source CSV not found at {azure_csv}; download it first (see README)")
+    print(f"[warn] {problem}; re-deriving from {azure_csv}")
     return derive_windows(azure_csv, window_dir)
 
 

@@ -116,3 +116,53 @@ def test_session_replay_cli_rejects_empty_trace(tmp_path: Path, script_name: str
     assert "Traceback" not in result.stderr
     assert not list((tmp_path / "results").glob("*.json"))
     assert not list((tmp_path / "results").glob("*.csv"))
+
+
+@pytest.mark.parametrize("bad_cache", ["\n", "0\nnan\n", "0\n-1\n", "not-a-number\n"])
+def test_replay_rejects_invalid_window_without_azure(tmp_path: Path, bad_cache: str) -> None:
+    windows = tmp_path / "windows"
+    windows.mkdir()
+    (windows / "burst.txt").write_text("0\n0.05\n", encoding="utf-8")
+    calm = windows / "calm.txt"
+    calm.write_text(bad_cache, encoding="utf-8")
+    result = run_with_cached_windows(tmp_path)
+    assert result.returncode == 1
+    assert str(calm) in result.stderr
+    assert "missing or invalid" in result.stderr
+    assert "Traceback" not in result.stderr
+
+
+def test_replay_rebuilds_invalid_window_when_azure_exists(tmp_path: Path) -> None:
+    windows = tmp_path / "windows"
+    windows.mkdir()
+    (windows / "burst.txt").write_text("0\n", encoding="utf-8")
+    calm = windows / "calm.txt"
+    calm.write_text("\n", encoding="utf-8")
+    (tmp_path / "azure.csv").write_text(
+        "TIMESTAMP,ContextTokens,GeneratedTokens\n"
+        "120.01,1200,20\n120.10,1300,20\n",
+        encoding="utf-8",
+    )
+
+    result = run_with_cached_windows(tmp_path)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert len(calm.read_text(encoding="utf-8").split()) == 2
+    summary = json.loads((tmp_path / "results" / "exp013_summary.json").read_text("utf-8"))
+    assert {row["requests"] for row in summary["rows"]} == {2}
+
+
+def run_with_cached_windows(tmp_path: Path) -> subprocess.CompletedProcess[str]:
+    script = Path(__file__).resolve().parents[1] / "experiments" / "exp013_prefix_aware_admission.py"
+    sessions = tmp_path / "coding.jsonl"
+    write_trace(
+        [TraceRequest("code", 1, 0.0, PromptBreakdown(100, 0, 0, 30), 20, 0.0, "coding", 1)],
+        sessions,
+    )
+    return subprocess.run(
+        [sys.executable, str(script),
+         "--azure", str(tmp_path / "azure.csv"),
+         "--session-trace", str(sessions),
+         "--window-dir", str(tmp_path / "windows"),
+         "--out-dir", str(tmp_path / "results")],
+        cwd=tmp_path, capture_output=True, text=True, timeout=30, check=False,
+    )
