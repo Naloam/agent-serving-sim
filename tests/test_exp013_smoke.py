@@ -151,7 +151,39 @@ def test_replay_rebuilds_invalid_window_when_azure_exists(tmp_path: Path) -> Non
     assert {row["requests"] for row in summary["rows"]} == {2}
 
 
-def run_with_cached_windows(tmp_path: Path) -> subprocess.CompletedProcess[str]:
+def test_replay_cache_tracks_the_requested_csv(tmp_path: Path) -> None:
+    def source(path: Path, count: int) -> None:
+        path.write_text(
+            "TIMESTAMP,ContextTokens,GeneratedTokens\n"
+            + "".join(f"{120 + i / 10:.2f},1200,20\n" for i in range(count)),
+            encoding="utf-8",
+        )
+
+    def run(path: Path, count: int) -> str:
+        result = run_with_cached_windows(tmp_path, path)
+        assert result.returncode == 0, result.stdout + result.stderr
+        summary = json.loads((tmp_path / "results" / "exp013_summary.json").read_text("utf-8"))
+        assert {row["requests"] for row in summary["rows"]} == {count}
+        with (tmp_path / "windows" / "burst_tokens.csv").open(encoding="utf-8", newline="") as cache:
+            assert len(list(csv.DictReader(cache))) == count
+        return result.stdout
+
+    first, second = tmp_path / "first.csv", tmp_path / "second.csv"
+    source(first, 2)
+    source(second, 3)
+    run(first, 2)
+    run(second, 3)  # same cache directory, different source
+    assert "re-deriving" not in run(second, 3)
+
+    source(second, 4)
+    run(second, 4)  # same path, modified source
+    second.unlink()
+    assert "re-deriving" not in run(second, 4)  # offline cache replay remains supported
+
+
+def run_with_cached_windows(
+    tmp_path: Path, azure: Path | None = None,
+) -> subprocess.CompletedProcess[str]:
     script = Path(__file__).resolve().parents[1] / "experiments" / "exp013_prefix_aware_admission.py"
     sessions = tmp_path / "coding.jsonl"
     write_trace(
@@ -160,7 +192,7 @@ def run_with_cached_windows(tmp_path: Path) -> subprocess.CompletedProcess[str]:
     )
     return subprocess.run(
         [sys.executable, str(script),
-         "--azure", str(tmp_path / "azure.csv"),
+         "--azure", str(azure or tmp_path / "azure.csv"),
          "--session-trace", str(sessions),
          "--window-dir", str(tmp_path / "windows"),
          "--out-dir", str(tmp_path / "results")],

@@ -60,6 +60,7 @@ from ass.workload.schema import TraceRequest, read_trace
 BURST_SECONDS = 120.0
 CALM_SECONDS = 600.0
 CALM_TARGET_QUANTILE = 0.25
+WINDOW_SOURCE_FILE = ".source.json"
 
 # 服务能力标定：计时模型中 prefill/decode_tps 为每请求解析速率，共享
 # 资源是 max_concurrent（批槽位）。coding trace prompt 均值 ~1182 /
@@ -102,8 +103,22 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
 # 窗口提取：纯标准库一遍扫描全周 per-minute 速率，确定性选窗口后缓存为 txt
 # ----------------------------------------------------------------------------
 
+def _window_source(azure_csv: Path) -> dict[str, str | int] | None:
+    try:
+        stat = azure_csv.stat()
+    except FileNotFoundError:
+        return None
+    return {
+        "path": str(azure_csv.resolve()),
+        "size": stat.st_size,
+        "mtime_ns": stat.st_mtime_ns,
+        "ctime_ns": stat.st_ctime_ns,
+    }
+
+
 def derive_windows(azure_csv: Path, window_dir: Path) -> dict[str, list[float]]:
     """从 Azure trace 选出 burst/calm 两个窗口的相对到达秒，缓存到 window_dir。"""
+    source = _window_source(azure_csv)
     per_minute: dict[int, int] = {}
     with azure_csv.open("r", encoding="utf-8", newline="") as handle:
         for row in csv.reader(handle):
@@ -163,7 +178,11 @@ def derive_windows(azure_csv: Path, window_dir: Path) -> dict[str, list[float]]:
                     except (ValueError, IndexError):
                         pass  # token 列缺失/非整数的行只计入到达
 
+    if source != _window_source(azure_csv):
+        raise SystemExit(f"source CSV changed while extracting windows: {azure_csv}; retry")
     window_dir.mkdir(parents=True, exist_ok=True)
+    source_file = window_dir / WINDOW_SOURCE_FILE
+    source_file.unlink(missing_ok=True)
     for name, arrivals in windows.items():
         arrivals.sort()
         (window_dir / f"{name}.txt").write_text(
@@ -176,6 +195,8 @@ def derive_windows(azure_csv: Path, window_dir: Path) -> dict[str, list[float]]:
             writer.writerows(rows_sorted)
         print(f"window {name}: {len(arrivals)} arrivals over {spans[name][1]:.0f}s "
               f"({len(arrivals) / spans[name][1]:.1f} req/s)")
+    # Write the source stamp only after both arrival and token files are complete.
+    source_file.write_text(json.dumps(source) + "\n", encoding="utf-8")
     return windows
 
 
@@ -193,10 +214,21 @@ def load_windows(azure_csv: Path, window_dir: Path) -> dict[str, list[float]]:
             windows[name] = arrivals
         else:
             bad_paths.append(str(cache))
-    if not bad_paths:
+    source = _window_source(azure_csv)
+    if bad_paths:
+        problem = f"window cache missing or invalid: {', '.join(bad_paths)}"
+    elif source is None:
+        # Bundled windows and existing offline workflows need no raw CSV.
         return windows
-    problem = f"window cache missing or invalid: {', '.join(bad_paths)}"
-    if not azure_csv.exists():
+    else:
+        try:
+            cached_source = json.loads((window_dir / WINDOW_SOURCE_FILE).read_text(encoding="utf-8"))
+        except (FileNotFoundError, ValueError):
+            cached_source = None
+        if cached_source == source:
+            return windows
+        problem = "window cache source missing or does not match"
+    if source is None:
         raise SystemExit(f"{problem}; source CSV not found at {azure_csv}; download it first (see README)")
     print(f"[warn] {problem}; re-deriving from {azure_csv}")
     return derive_windows(azure_csv, window_dir)
