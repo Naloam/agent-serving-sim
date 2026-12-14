@@ -69,7 +69,7 @@ python experiments/exp012_real_arrival_replay.py --seed 42
 
 It deterministically extracts a burst window and a calm window from the weekly per-minute rate profile, composes them with the bundled real session structure, and re-checks the burstiness findings (bottleneck migration, admission as the first lever) on real arrivals. `ass.workload.loaders` also ships generic loaders (`arrival_times_from_csv`, `arrivals_to_trace`, `real_tokens_trace_from_csv`) for BurstGPT-style datasets with the same three-column layout.
 
-When the source CSV is available, replay checks the window cache against the source path, size, and timestamps. Use a separate `--window-dir` to keep windows from multiple datasets. The bundled windows still work without the source CSV.
+When the source CSV is available, replay checks the window cache against the source path, size, and timestamps. Use a separate `--window-dir` to keep windows from multiple datasets. Token replay rebuilds a missing `burst_tokens.csv` when the source CSV is available. The bundled windows still work without the source CSV.
 
 ## License
 

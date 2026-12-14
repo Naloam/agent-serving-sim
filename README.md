@@ -69,7 +69,7 @@ python experiments/exp012_real_arrival_replay.py --seed 42
 
 脚本从全周每分钟速率分布确定性抽取 burst / calm 两个连续窗口，与内置真实会话结构组合，在真实到达过程上复核突发负载三结论（瓶颈迁移、准入第一杠杆）。`ass.workload.loaders` 另有同三列格式的通用加载器（`arrival_times_from_csv` / `arrivals_to_trace` / `real_tokens_trace_from_csv`），可直接消费 BurstGPT 等数据集。
 
-当原始 CSV 可用时，脚本会根据文件路径、大小和修改时间判断窗口缓存是否仍适用；换数据请用新的 `--window-dir` 保留旧窗口。没有原始 CSV 时仍可使用随仓库附带的窗口。
+当原始 CSV 可用时，脚本会根据文件路径、大小和修改时间判断窗口缓存是否仍适用；换数据请用新的 `--window-dir` 保留旧窗口。需要 token 回放且原始 CSV 可用时，若 `burst_tokens.csv` 缺失会重新提取窗口。没有原始 CSV 时仍可使用随仓库附带的窗口。
 
 ## License
 

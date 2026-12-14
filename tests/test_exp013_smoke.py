@@ -175,6 +175,10 @@ def test_replay_cache_tracks_the_requested_csv(tmp_path: Path) -> None:
     run(second, 3)  # same cache directory, different source
     assert "re-deriving" not in run(second, 3)
 
+    (tmp_path / "windows" / "burst_tokens.csv").unlink()
+    assert "re-deriving" in run(second, 3)  # recover a partially deleted cache
+    assert "re-deriving" not in run(second, 3)
+
     source(second, 4)
     run(second, 4)  # same path, modified source
     second.unlink()

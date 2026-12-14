@@ -200,7 +200,9 @@ def derive_windows(azure_csv: Path, window_dir: Path) -> dict[str, list[float]]:
     return windows
 
 
-def load_windows(azure_csv: Path, window_dir: Path) -> dict[str, list[float]]:
+def load_windows(
+    azure_csv: Path, window_dir: Path, *, restore_burst_tokens: bool = False,
+) -> dict[str, list[float]]:
     """仅复用完整且有效的到达窗口；否则从源 CSV 重建。"""
     windows: dict[str, list[float]] = {}
     bad_paths: list[str] = []
@@ -225,9 +227,12 @@ def load_windows(azure_csv: Path, window_dir: Path) -> dict[str, list[float]]:
             cached_source = json.loads((window_dir / WINDOW_SOURCE_FILE).read_text(encoding="utf-8"))
         except (FileNotFoundError, ValueError):
             cached_source = None
-        if cached_source == source:
+        if cached_source != source:
+            problem = "window cache source missing or does not match"
+        elif restore_burst_tokens and not (window_dir / "burst_tokens.csv").is_file():
+            problem = "window cache missing burst_tokens.csv"
+        else:
             return windows
-        problem = "window cache source missing or does not match"
     if source is None:
         raise SystemExit(f"{problem}; source CSV not found at {azure_csv}; download it first (see README)")
     print(f"[warn] {problem}; re-deriving from {azure_csv}")
@@ -299,7 +304,9 @@ def main(argv: list[str] | None = None) -> int:
     out_dir.mkdir(parents=True, exist_ok=True)
 
     session_trace = read_session_trace(args.session_trace) if args.mode == "sessions" else []
-    windows = load_windows(Path(args.azure), Path(args.window_dir))
+    windows = load_windows(
+        Path(args.azure), Path(args.window_dir), restore_burst_tokens=args.mode == "tokens",
+    )
     if args.smoke:
         windows = {name: arr[:800] for name, arr in windows.items()}
         if args.mode == "sessions":

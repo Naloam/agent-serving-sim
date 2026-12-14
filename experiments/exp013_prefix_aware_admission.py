@@ -120,7 +120,7 @@ def main(argv: list[str] | None = None) -> int:
     out_dir.mkdir(parents=True, exist_ok=True)
 
     session_trace = read_session_trace(args.session_trace)
-    windows = load_windows(Path(args.azure), Path(args.window_dir))
+    windows = load_windows(Path(args.azure), Path(args.window_dir), restore_burst_tokens=True)
     tokens_csv = Path(args.window_dir) / "burst_tokens.csv"
 
     scenarios: list[tuple[str, str, list]] = []
