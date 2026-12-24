@@ -275,11 +275,14 @@ def arrival_times_from_csv(path: str | Path, time_column: int = 0) -> list[float
                     value = datetime.fromisoformat(raw.replace("Z", "+00:00")).timestamp()
                 except ValueError:
                     continue
+            if not math.isfinite(value):
+                continue
             times.append(value)
     if not times:
         return []
+    times.sort()
     origin = times[0]
-    return [round(t - origin, 6) for t in sorted(times)]
+    return [round(t - origin, 6) for t in times]
 
 
 def arrivals_to_trace(
@@ -357,6 +360,8 @@ def real_tokens_trace_from_csv(
                     arrival = datetime.fromisoformat(raw_time.replace("Z", "+00:00")).timestamp()
                 except ValueError:
                     continue
+            if not math.isfinite(arrival):
+                continue
             try:
                 context = _parse_token_count(row[context_column])
                 generated = _parse_token_count(row[generated_column])

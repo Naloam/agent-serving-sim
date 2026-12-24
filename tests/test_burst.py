@@ -84,3 +84,19 @@ def test_arrival_csv_skips_bad_rows(tmp_path) -> None:
     )
     times = arrival_times_from_csv(path)
     assert times == [0.0, 1.5, 2.0]
+
+
+def test_arrival_csv_normalizes_to_earliest_timestamp(tmp_path) -> None:
+    path = tmp_path / "unsorted.csv"
+    path.write_text("timestamp\n20.0\n10.0\n12.5\n", encoding="utf-8")
+    times = arrival_times_from_csv(path)
+    assert times == [0.0, 2.5, 10.0]
+    trace = arrivals_to_trace(times, seed=3, shared_preamble_tokens=500,
+                              new_tokens_mean=150, output_tokens_mean=40)
+    assert [r.arrival_time for r in trace] == times
+
+
+def test_arrival_csv_skips_non_finite_timestamps(tmp_path) -> None:
+    path = tmp_path / "nonfinite.csv"
+    path.write_text("timestamp\n1e999\n10.0\n-inf\n+nan\n12.0\n", encoding="utf-8")
+    assert arrival_times_from_csv(path) == [0.0, 2.0]

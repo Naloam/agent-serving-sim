@@ -339,3 +339,11 @@ def test_real_tokens_trace_from_csv_skips_non_finite_tokens(tmp_path) -> None:
     requests = real_tokens_trace_from_csv(path, preamble_tokens=64)
     assert len(requests) == 1
     assert requests[0].prompt.new == 500 - 64
+
+
+def test_real_tokens_trace_from_csv_skips_non_finite_timestamps(tmp_path) -> None:
+    path = tmp_path / "nonfinite_time.csv"
+    path.write_text("1e999,500,10\n12.0,600,20\n10.0,700,30\n", encoding="utf-8")
+    requests = real_tokens_trace_from_csv(path, preamble_tokens=64)
+    assert [r.arrival_time for r in requests] == [0.0, 2.0]
+    assert [r.output_tokens for r in requests] == [30, 20]
