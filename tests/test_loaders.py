@@ -347,3 +347,53 @@ def test_real_tokens_trace_from_csv_skips_non_finite_timestamps(tmp_path) -> Non
     requests = real_tokens_trace_from_csv(path, preamble_tokens=64)
     assert [r.arrival_time for r in requests] == [0.0, 2.0]
     assert [r.output_tokens for r in requests] == [30, 20]
+
+
+@pytest.mark.parametrize("bad_json", ["null", "[]", "42", '"not an object"'])
+def test_probe_log_skips_non_object_json(tmp_path, bad_json) -> None:
+    good = chat_entry("sess_a", "coding", "2026-08-19T12:00:01.000Z", "2026-08-19T12:00:02.000Z",
+                      [{"role": "user", "content": "hi"}], 100, 10)
+    path = write_log(tmp_path, [good], [bad_json])
+    report = parse_probe_log(path)
+    assert len(report.requests) == len(report.timings) == 1
+    assert report.skipped == [(2, "expected a JSON object")]
+
+
+@pytest.mark.parametrize("field,bad_value", [
+    ("ts_request", None), ("ts_request", 42), ("ts_request", "bad"),
+    ("ts_complete", None), ("ts_complete", 42), ("ts_complete", "bad"),
+    ("ts_first_byte", 42), ("ts_first_byte", "bad"),
+])
+def test_probe_log_skips_invalid_timing_before_accounting(tmp_path, field, bad_value) -> None:
+    first = chat_entry("sess_a", "coding", "2026-08-19T12:00:01.000Z", "2026-08-19T12:00:02.000Z",
+                       [{"role": "user", "content": "hi"}], 100, 10)
+    bad = chat_entry("sess_a", "coding", "2026-08-19T12:00:03.000Z", "2026-08-19T12:00:04.000Z",
+                     [{"role": "user", "content": "bad row"}], 1000, 1000)
+    bad[field] = bad_value
+    last = chat_entry("sess_a", "coding", "2026-08-19T12:00:05.000Z", "2026-08-19T12:00:06.000Z",
+                      [{"role": "user", "content": "next"}], 200, 10)
+    last["ts_first_byte"] = None
+    report = parse_probe_log(write_log(tmp_path, [first, bad, last]))
+    assert len(report.requests) == len(report.timings) == 2
+    assert [r.turn_id for r in report.requests] == [1, 2]
+    assert report.requests[1].arrival_time == 4.0
+    assert report.requests[1].think_time == 3.0
+    assert report.requests[1].prompt.history == 110
+    assert report.timings[1].first_byte_seconds == 1.0
+    assert len(report.skipped) == 1
+    assert report.skipped[0][0] == 2
+    assert report.skipped[0][1].startswith(f"bad {field}:")
+
+
+def test_probe_log_skips_missing_completion(tmp_path) -> None:
+    bad = chat_entry("sess_a", "coding", "2026-08-19T12:00:01.000Z", "2026-08-19T12:00:02.000Z",
+                     [{"role": "user", "content": "bad"}], 100, 10)
+    del bad["ts_complete"]
+    good = chat_entry("sess_a", "coding", "2026-08-19T12:00:05.000Z", "2026-08-19T12:00:06.000Z",
+                      [{"role": "user", "content": "good"}], 100, 10)
+    report = parse_probe_log(write_log(tmp_path, [bad, good]))
+    (request,) = report.requests
+    assert request.turn_id == 1 and request.arrival_time == 0.0
+    assert len(report.timings) == 1
+    assert report.skipped[0][0] == 1
+    assert report.skipped[0][1].startswith("bad ts_complete:")

@@ -69,7 +69,7 @@ def parse_probe_log(
 ) -> ParseReport:
     """解析探针原始日志；解析失败行单独记录，不中断。"""
     file_path = Path(path)
-    entries: list[tuple[float, dict[str, Any]]] = []
+    entries: list[tuple[float, float, float, dict[str, Any]]] = []
     report = ParseReport()
     for lineno, line in enumerate(file_path.read_text(encoding="utf-8").splitlines(), start=1):
         stripped = line.strip()
@@ -80,16 +80,27 @@ def parse_probe_log(
         except json.JSONDecodeError as exc:
             report.skipped.append((lineno, f"invalid json: {exc.msg}"))
             continue
+        if not isinstance(entry, dict):
+            report.skipped.append((lineno, "expected a JSON object"))
+            continue
         reason = _reject_reason(entry)
         if reason:
             report.skipped.append((lineno, reason))
             continue
+        # Validate all timing fields before this row can influence the arrival
+        # origin, session turn numbering, or cumulative token accounting.
+        field = "ts_request"
         try:
-            ts_request = _parse_timestamp(entry["ts_request"])
-        except (KeyError, ValueError) as exc:
-            report.skipped.append((lineno, f"bad ts_request: {exc}"))
+            ts_request = _parse_timestamp(entry[field])
+            field = "ts_complete"
+            ts_complete = _parse_timestamp(entry[field])
+            field = "ts_first_byte"
+            raw_first = entry.get(field)
+            ts_first = ts_complete if raw_first is None or raw_first == "" else _parse_timestamp(raw_first)
+        except (KeyError, TypeError, ValueError, OverflowError, OSError) as exc:
+            report.skipped.append((lineno, f"bad {field}: {exc}"))
             continue
-        entries.append((ts_request, entry))
+        entries.append((ts_request, ts_complete, ts_first, entry))
 
     if not entries:
         return report
@@ -101,7 +112,7 @@ def parse_probe_log(
     running_dlg: dict[str, int] = {}  # 会话对话流累计 token（累计一致记账）
     preamble_split: dict[str, tuple[int, int]] = {}  # agent_type -> (system, tools) 固定估计
     fallback_session = 0
-    for ts_request, entry in entries:
+    for ts_request, ts_complete, ts_first, entry in entries:
         session_id = entry.get("session_id") or f"sess_anon_{fallback_session:04d}"
         if not entry.get("session_id"):
             fallback_session += 1
@@ -156,8 +167,6 @@ def parse_probe_log(
             priority=1,
         )
         report.requests.append(request)
-        ts_complete = _parse_timestamp(entry["ts_complete"])
-        ts_first = entry.get("ts_first_byte")
         report.timings.append(
             ProbeTiming(
                 session_id=session_id,
@@ -166,9 +175,7 @@ def parse_probe_log(
                 prompt_tokens=prompt_total,
                 completion_tokens=output_tokens,
                 total_seconds=ts_complete - ts_request,
-                first_byte_seconds=(
-                    _parse_timestamp(ts_first) - ts_request if ts_first else ts_complete - ts_request
-                ),
+                first_byte_seconds=ts_first - ts_request,
             )
         )
         last_completion[session_id] = ts_complete
