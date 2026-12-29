@@ -397,3 +397,24 @@ def test_probe_log_skips_missing_completion(tmp_path) -> None:
     assert len(report.timings) == 1
     assert report.skipped[0][0] == 1
     assert report.skipped[0][1].startswith("bad ts_complete:")
+
+
+@pytest.mark.parametrize("field", ["prompt_tokens", "completion_tokens"])
+@pytest.mark.parametrize("bad_value", [None, "100", True, -1, 1.5, float("nan"), float("inf")])
+def test_probe_log_skips_invalid_usage_before_accounting(tmp_path, field, bad_value) -> None:
+    first = chat_entry("sess_a", "coding", "2026-08-19T12:00:01.000Z", "2026-08-19T12:00:02.000Z",
+                       [{"role": "user", "content": "hi"}], 100, 10)
+    bad = chat_entry("sess_a", "coding", "2026-08-19T12:00:00.000Z", "2026-08-19T12:00:00.500Z",
+                     [{"role": "system", "content": "bad preamble"}, {"role": "user", "content": "bad row"}],
+                     1000, 1000)
+    bad["usage"][field] = bad_value
+    last = chat_entry("sess_a", "coding", "2026-08-19T12:00:05.000Z", "2026-08-19T12:00:06.000Z",
+                      [{"role": "user", "content": "next"}], 200, 0)
+    report = parse_probe_log(write_log(tmp_path, [first, bad, last]))
+    assert len(report.requests) == len(report.timings) == 2
+    assert [r.turn_id for r in report.requests] == [1, 2]
+    assert [r.arrival_time for r in report.requests] == [0.0, 4.0]
+    assert report.requests[1].think_time == 3.0
+    assert report.requests[1].prompt.history == 110
+    assert report.requests[1].output_tokens == 0
+    assert report.skipped == [(2, f"invalid usage.{field}: expected a non-negative integer")]

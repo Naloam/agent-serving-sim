@@ -195,6 +195,12 @@ def _reject_reason(entry: dict[str, Any]) -> str | None:
         return "missing usage (stream without usage?)"
     if "prompt_tokens" not in usage or "completion_tokens" not in usage:
         return "incomplete usage fields"
+    # JSON usage counts must be non-negative integers, not booleans, floats
+    # or strings. Reject before sorting and cumulative session accounting.
+    for key in ("prompt_tokens", "completion_tokens"):
+        value = usage[key]
+        if type(value) is not int or value < 0:
+            return f"invalid usage.{key}: expected a non-negative integer"
     return None
 
 
