@@ -418,3 +418,44 @@ def test_probe_log_skips_invalid_usage_before_accounting(tmp_path, field, bad_va
     assert report.requests[1].prompt.history == 110
     assert report.requests[1].output_tokens == 0
     assert report.skipped == [(2, f"invalid usage.{field}: expected a non-negative integer")]
+
+
+@pytest.mark.parametrize("field,bad_value,expected", [
+    ("messages", "not a message list", "invalid request.messages: expected a list of objects"),
+    ("messages", {"role": "user", "content": "bad"}, "invalid request.messages: expected a list of objects"),
+    ("messages", [None], "invalid request.messages: expected a list of objects"),
+    ("messages", [{"role": "user", "content": [{"type": "text", "text": 42}]}],
+     "invalid request.messages[0].content: text part must contain a string"),
+    ("messages", [{"role": "user", "content": [{"type": "text", "text": None}]}],
+     "invalid request.messages[0].content: text part must contain a string"),
+    ("session_id", ["bad"], "invalid session_id: expected a string or null"),
+    ("session_id", 42, "invalid session_id: expected a string or null"),
+    ("agent_type", {"bad": 1}, "invalid agent_type: expected a string or null"),
+    ("agent_type", True, "invalid agent_type: expected a string or null"),
+])
+def test_probe_log_skips_malformed_message_shapes_before_accounting(tmp_path, field, bad_value, expected) -> None:
+    first = chat_entry("sess_a", "coding", "2026-08-19T12:00:01.000Z", "2026-08-19T12:00:02.000Z",
+                       [{"role": "user", "content": "hi"}], 100, 10)
+    bad = chat_entry("sess_a", "coding", "2026-08-19T12:00:00.000Z", "2026-08-19T12:00:00.500Z",
+                     [{"role": "user", "content": "bad"}], 1000, 1000)
+    (bad["request"] if field == "messages" else bad)[field] = bad_value
+    last = chat_entry("sess_a", "coding", "2026-08-19T12:00:05.000Z", "2026-08-19T12:00:06.000Z",
+                      [{"role": "user", "content": "next"}], 200, 0)
+    report = parse_probe_log(write_log(tmp_path, [first, bad, last]))
+    assert len(report.requests) == len(report.timings) == 2
+    assert [r.turn_id for r in report.requests] == [1, 2]
+    assert [r.arrival_time for r in report.requests] == [0.0, 4.0]
+    assert report.requests[1].prompt.history == 110
+    assert report.requests[1].think_time == 3.0
+    assert report.skipped == [(2, expected)]
+
+
+def test_probe_log_accepts_null_content_and_multimodal_text_parts(tmp_path) -> None:
+    entry = chat_entry("sess_a", "coding", "2026-08-19T12:00:01.000Z", "2026-08-19T12:00:02.000Z",
+                       [{"role": "assistant", "content": None},
+                        {"role": "user", "content": [{"type": "image_url", "image_url": {"url": "fixture"}},
+                                                     {"type": "text", "text": "describe"}]}], 100, 10)
+    report = parse_probe_log(write_log(tmp_path, [entry]))
+    assert report.skipped == []
+    assert len(report.requests) == 1
+    assert report.requests[0].prompt.total == 100

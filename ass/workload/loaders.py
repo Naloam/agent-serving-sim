@@ -190,6 +190,22 @@ def _reject_reason(entry: dict[str, Any]) -> str | None:
     request = entry.get("request")
     if not isinstance(request, dict) or not request.get("messages"):
         return "missing request messages"
+    messages = request["messages"]
+    if not isinstance(messages, list) or any(not isinstance(message, dict) for message in messages):
+        return "invalid request.messages: expected a list of objects"
+    for index, message in enumerate(messages):
+        content = message.get("content")
+        if isinstance(content, list):
+            for part in content:
+                if isinstance(part, dict) and part.get("type") == "text":
+                    if not isinstance(part.get("text"), str):
+                        return f"invalid request.messages[{index}].content: text part must contain a string"
+    # Missing/null/empty identifiers still use the existing fallback, but other
+    # JSON types may be unhashable or fail the TraceRequest schema.
+    for key in ("session_id", "agent_type"):
+        value = entry.get(key)
+        if value is not None and not isinstance(value, str):
+            return f"invalid {key}: expected a string or null"
     usage = entry.get("usage")
     if not isinstance(usage, dict):
         return "missing usage (stream without usage?)"
