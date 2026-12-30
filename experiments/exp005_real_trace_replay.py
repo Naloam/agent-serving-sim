@@ -16,6 +16,7 @@ from __future__ import annotations
 import argparse
 import csv
 import json
+import math
 import sys
 from pathlib import Path
 
@@ -58,11 +59,19 @@ def load_trace(trace_dir: Path) -> list:
     return requests
 
 
-def class_stats(summary: dict, agent_type: str) -> tuple[float, float]:
+def class_stats(summary: dict, agent_type: str) -> tuple[float | None, float | None]:
     bucket = summary["by_agent_type"].get(agent_type)
     if not bucket:
-        return 0.0, 0.0
+        return None, None
     return bucket["hit_rate"], bucket["jct_mean"]
+
+
+def round_metric(value: float | None, digits: int) -> float | None:
+    return None if value is None else round(value, digits)
+
+
+def display_metric(value: str | float | None) -> str:
+    return "N/A" if value is None else str(value)
 
 
 def table_row(label: str, summary: dict) -> dict:
@@ -71,11 +80,11 @@ def table_row(label: str, summary: dict) -> dict:
     return {
         "policy": label,
         "hit_total": round(summary["hit_rate"], 4),
-        "hit_coding": round(hit_coding, 4),
-        "hit_search": round(hit_search, 4),
+        "hit_coding": round_metric(hit_coding, 4),
+        "hit_search": round_metric(hit_search, 4),
         "jct_total": round(summary["jct_mean"], 3),
-        "jct_coding": round(jct_coding, 3),
-        "jct_search": round(jct_search, 3),
+        "jct_coding": round_metric(jct_coding, 3),
+        "jct_search": round_metric(jct_search, 3),
         "jct_p95": round(summary["jct_p95"], 3),
     }
 
@@ -130,13 +139,13 @@ def main(argv: list[str] | None = None) -> int:
 
     rows = [table_row(label, collector.summary()) for label, collector in collectors.items()]
     widths = [
-        max(len(str(row[column])) for row in rows + [dict(zip(TABLE_COLUMNS, TABLE_COLUMNS))])
+        max(len(display_metric(row[column])) for row in rows + [dict(zip(TABLE_COLUMNS, TABLE_COLUMNS))])
         for column in TABLE_COLUMNS
     ]
     header = "  ".join(column.ljust(width) for column, width in zip(TABLE_COLUMNS, widths))
     print(header)
     for row in rows:
-        print("  ".join(str(row[column]).ljust(width) for column, width in zip(TABLE_COLUMNS, widths)))
+        print("  ".join(display_metric(row[column]).ljust(width) for column, width in zip(TABLE_COLUMNS, widths)))
 
     out_dir = Path(args.out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -158,15 +167,19 @@ def main(argv: list[str] | None = None) -> int:
     )
     ttl_labels = [f"ttl-{ttl:g}" for ttl in ttl_grid]
     lru_row = rows[0]
+    hit_series = {
+        "hit_total": [collectors[label].summary()["hit_rate"] for label in ttl_labels],
+    }
+    for agent in ("coding", "search"):
+        values = [class_stats(collectors[label].summary(), agent)[0] for label in ttl_labels]
+        if any(value is not None for value in values):
+            # Missing observations are gaps, not measured zeroes.
+            hit_series[f"hit_{agent}"] = [math.nan if value is None else value for value in values]
+    hit_series["lru total"] = [lru_row["hit_total"]] * len(ttl_labels)
     plot_sweep(
         "ttl (s)",
         ttl_grid,
-        {
-            "hit_total": [collectors[label].summary()["hit_rate"] for label in ttl_labels],
-            "hit_coding": [class_stats(collectors[label].summary(), "coding")[0] for label in ttl_labels],
-            "hit_search": [class_stats(collectors[label].summary(), "search")[0] for label in ttl_labels],
-            "lru total": [lru_row["hit_total"]] * len(ttl_labels),
-        },
+        hit_series,
         out_dir / "exp005_real_ttl_sweep_hit_rate.png",
         title="real-trace replay: hit rate vs TTL",
         ylabel="hit rate",

@@ -8,6 +8,10 @@ import subprocess
 import sys
 from pathlib import Path
 
+import pytest
+
+from ass.workload.schema import PromptBreakdown, TraceRequest, write_trace
+
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / "experiments" / "exp005_real_trace_replay.py"
@@ -64,3 +68,37 @@ def test_exp005_empty_trace_reports_error(tmp_path: Path) -> None:
     assert result.returncode == 2
     assert "no traces found" in result.stderr
     assert not out.exists()
+
+
+@pytest.mark.parametrize("agent, absent", [("coding", "search"), ("search", "coding")])
+def test_exp005_single_class_reports_missing_metrics(tmp_path: Path, agent: str, absent: str) -> None:
+    traces = tmp_path / "traces"
+    traces.mkdir()
+    write_trace(
+        [
+            TraceRequest("session", 1, 0.0, PromptBreakdown(10, 0, 0, 20), 8, 0.0, agent, 1),
+            TraceRequest("session", 2, 1.0, PromptBreakdown(10, 0, 20, 10), 8, 1.0, agent, 1),
+        ],
+        traces / "trace.jsonl",
+    )
+    out = tmp_path / "results"
+    result = subprocess.run(
+        [sys.executable, str(SCRIPT), "--trace-dir", str(traces), "--out-dir", str(out)],
+        cwd=ROOT,
+        capture_output=True,
+        text=True,
+        timeout=60,
+        check=False,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    payload = json.loads((out / "exp005_summary.json").read_text(encoding="utf-8"))
+    for row in payload["results"].values():
+        assert row[f"hit_{absent}"] is None
+        assert row[f"jct_{absent}"] is None
+        assert 0 <= row[f"hit_{agent}"] <= 1
+        assert row[f"jct_{agent}"] > 0
+    with (out / "exp005_summary.csv").open(encoding="utf-8", newline="") as handle:
+        for row in csv.DictReader(handle):
+            assert row[f"hit_{absent}"] == ""
+            assert row[f"jct_{absent}"] == ""
+    assert (out / "exp005_real_ttl_sweep_hit_rate.png").stat().st_size > 0
