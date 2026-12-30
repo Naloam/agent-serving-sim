@@ -61,6 +61,17 @@ python experiments/collect_real_trace.py    # 探针 + 两类 agent 驱动 → �
 python experiments/analyze_real_trace.py    # 清洗入库 + 负载刻画 + 计时标定
 ```
 
+### 无需 GPU 的内置 trace 复现
+
+从仓库根目录运行（Python 3.13+）：
+
+```bash
+python -m pip install -e ".[dev,viz]"
+python experiments/exp005_real_trace_replay.py --out-dir ./replay-results
+```
+
+该实验直接读取 `traces/real/` 根目录中已清洗的 coding/search trace（当前共 1,021 个请求）及 `calibration.json`，不读取 stream 子目录，不需要重新采集、API 密钥、模型或 Azure 数据。没有随机种子参数。输出 `exp005_summary.csv`、`exp005_summary.json` 和两张 TTL 扫描 PNG；JCT 是按标定参数计算的**模拟时间**，而非 GPU 实测延迟。CI 覆盖此命令的端到端回归。
+
 回放**真实到达过程**：`exp012` 消费 Azure 公开的 LLM 推理 trace（生产编码助手服务一周 1680 万请求），从 [AzurePublicDataset release](https://github.com/Azure/AzurePublicDataset/releases/tag/dataset-llm-2024) 下载两个 CSV 放到 `traces/real/external/`（已 gitignore），然后：
 
 ```bash

@@ -61,6 +61,17 @@ python experiments/collect_real_trace.py    # probe + two agent drivers -> raw J
 python experiments/analyze_real_trace.py    # clean into traces + characterize + calibrate
 ```
 
+### Reproduce the bundled trace replay on CPU
+
+From the repository root (Python 3.13+):
+
+```bash
+python -m pip install -e ".[dev,viz]"
+python experiments/exp005_real_trace_replay.py --out-dir ./replay-results
+```
+
+This experiment reads the cleaned coding/search traces directly under `traces/real/` (currently 1,021 requests) and `calibration.json`, not the stream subdirectory. No new collection, API key, model, Azure data, or random seed is needed. It writes `exp005_summary.csv`, `exp005_summary.json`, and two TTL sweep PNGs. JCT is **simulated time** using calibrated parameters, not measured GPU latency. CI exercises this command end to end.
+
 For replaying **real arrival processes**, `exp012` consumes the public Azure LLM inference trace (one week of a production coding-copilot service, 16.8M requests). Download the two CSVs from the [AzurePublicDataset release](https://github.com/Azure/AzurePublicDataset/releases/tag/dataset-llm-2024) into `traces/real/external/` (git-ignored), then run:
 
 ```bash

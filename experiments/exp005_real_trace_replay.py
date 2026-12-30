@@ -8,7 +8,7 @@ TTL 档位按真实 think_time 中位数的分档生成（1/4×、1/2×、1×、
 
 用法::
 
-    python experiments/exp005_real_trace_replay.py --seed 42
+    python experiments/exp005_real_trace_replay.py --out-dir /tmp/exp005
 """
 
 from __future__ import annotations
