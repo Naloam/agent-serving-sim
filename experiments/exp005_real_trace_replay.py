@@ -37,6 +37,23 @@ TABLE_COLUMNS = (
 )
 
 
+def positive_ttl(value: str) -> float:
+    try:
+        ttl = float(value)
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError("TTL must be a finite positive number of seconds") from exc
+    if not math.isfinite(ttl) or ttl <= 0:
+        raise argparse.ArgumentTypeError("TTL must be a finite positive number of seconds")
+    return ttl
+
+
+def ttl_label(ttl: float) -> str:
+    # Keep historical labels when the short rendering preserves the value.
+    # Explicit small or close TTLs must not overwrite distinct collectors.
+    short = f"{ttl:g}"
+    return f"ttl-{short if float(short) == ttl else repr(ttl)}"
+
+
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="Replay real traces under M3 policies")
     parser.add_argument("--trace-dir", type=str, default="traces/real")
@@ -47,6 +64,8 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
                         help=">1 时启用 decode 分块增长与抢占语义（FR-13）")
     parser.add_argument("--evict-tps", type=float, default=None,
                         help="驱逐吞吐（token/s）；缺省为免费驱逐")
+    parser.add_argument("--ttl", type=positive_ttl, action="append",
+                        help="explicit TTL in seconds (repeatable); overrides median-derived sweep")
     parser.add_argument("--out-dir", type=str, default="experiments/results")
     return parser.parse_args(argv)
 
@@ -112,7 +131,20 @@ def main(argv: list[str] | None = None) -> int:
     thinks = [request.think_time for request in trace if request.turn_id > 1]
     thinks.sort()
     median_think = thinks[len(thinks) // 2] if thinks else 10.0
-    ttl_grid = sorted({round(median_think * factor, 2) for factor in (0.25, 0.5, 1.0, 2.0, 4.0)})
+    try:
+        valid_median = math.isfinite(median_think) and median_think >= 0
+    except OverflowError:
+        valid_median = False
+    if not valid_median:
+        print("median think time must be finite and non-negative", file=sys.stderr)
+        return 2
+    ttl_grid = sorted(set(args.ttl)) if args.ttl is not None else sorted({
+        round(median_think * factor, 2) for factor in (0.25, 0.5, 1.0, 2.0, 4.0)
+    })
+    if any(not math.isfinite(ttl) or ttl <= 0 for ttl in ttl_grid):
+        print("median-derived TTL sweep contains a nonpositive or nonfinite value; "
+              "supply explicit finite positive --ttl seconds (repeatable)", file=sys.stderr)
+        return 2
     print(
         f"trace: {len(trace)} requests, capacity={args.capacity}, "
         f"prefill_tps={serving_config.prefill_tps}, decode_tps={serving_config.decode_tps}, "
@@ -127,7 +159,7 @@ def main(argv: list[str] | None = None) -> int:
 
     collectors = {"lru": _run(LRUPolicy())}
     for ttl in ttl_grid:
-        collectors[f"ttl-{ttl:g}"] = _run(TTLPolicy(ttl=ttl))
+        collectors[ttl_label(ttl)] = _run(TTLPolicy(ttl=ttl))
     collectors["wlru-w4"] = _run(
         WeightedLRUPolicy(agent_weights={"coding": 4.0, "search": 1.0})
     )
@@ -159,13 +191,14 @@ def main(argv: list[str] | None = None) -> int:
                 "capacity": args.capacity,
                 "calibration": calibration,
                 "median_think": median_think,
+                **({"ttl_grid": ttl_grid} if args.ttl is not None else {}),
                 "results": {row["policy"]: row for row in rows},
             },
             indent=2, ensure_ascii=False,
         ),
         encoding="utf-8",
     )
-    ttl_labels = [f"ttl-{ttl:g}" for ttl in ttl_grid]
+    ttl_labels = [ttl_label(ttl) for ttl in ttl_grid]
     lru_row = rows[0]
     hit_series = {
         "hit_total": [collectors[label].summary()["hit_rate"] for label in ttl_labels],

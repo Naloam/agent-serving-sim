@@ -72,6 +72,8 @@ python experiments/exp005_real_trace_replay.py --out-dir ./replay-results
 
 This experiment reads the cleaned coding/search traces directly under `traces/real/` (currently 1,021 requests) and `calibration.json`, not the stream subdirectory. No new collection, API key, model, Azure data, or random seed is needed. It writes `exp005_summary.csv`, `exp005_summary.json`, and two TTL sweep PNGs. JCT is **simulated time** using calibrated parameters, not measured GPU latency. CI exercises this command end to end. For custom traces missing an agent class, its metrics are null in JSON, blank in CSV, and omitted from the plot when the whole series is missing.
 
+If the median think time of a custom trace is zero or too small for the historical two-decimal TTL grid, the script reports an actionable error instead of inventing a TTL. Supply repeatable explicit positive finite seconds, e.g. `--ttl 0.001 --ttl 0.01 --ttl 1`; the JSON records the explicit `ttl_grid`. The bundled trace default sweep remains unchanged.
+
 For replaying **real arrival processes**, `exp012` consumes the public Azure LLM inference trace (one week of a production coding-copilot service, 16.8M requests). Download the two CSVs from the [AzurePublicDataset release](https://github.com/Azure/AzurePublicDataset/releases/tag/dataset-llm-2024) into `traces/real/external/` (git-ignored), then run:
 
 ```bash

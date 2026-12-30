@@ -102,3 +102,38 @@ def test_exp005_single_class_reports_missing_metrics(tmp_path: Path, agent: str,
             assert row[f"hit_{absent}"] == ""
             assert row[f"jct_{absent}"] == ""
     assert (out / "exp005_real_ttl_sweep_hit_rate.png").stat().st_size > 0
+
+
+@pytest.mark.parametrize("think_time", [0.0, 0.001])
+def test_exp005_zero_or_rounded_zero_ttl_reports_actionable_error(tmp_path: Path, think_time: float) -> None:
+    traces = tmp_path / "traces"
+    traces.mkdir()
+    write_trace([
+        TraceRequest("session", 1, 0.0, PromptBreakdown(10, 0, 0, 20), 8, 0.0, "coding", 1),
+        TraceRequest("session", 2, 1.0, PromptBreakdown(10, 0, 20, 10), 8, think_time, "coding", 1),
+    ], traces / "trace.jsonl")
+    out = tmp_path / "out"
+    cmd = [sys.executable, str(SCRIPT), "--trace-dir", str(traces), "--out-dir", str(out)]
+    result = subprocess.run(cmd, cwd=ROOT, capture_output=True, text=True, timeout=30)
+    assert result.returncode == 2
+    assert "TTL" in result.stderr and "--ttl" in result.stderr
+    assert "Traceback" not in result.stderr
+    assert not out.exists()
+
+    explicit = subprocess.run([*cmd, "--ttl", "0.001", "--ttl", "1.0000001", "--ttl", "1.0000002"],
+                              cwd=ROOT, capture_output=True, text=True, timeout=60)
+    assert explicit.returncode == 0, explicit.stdout + explicit.stderr
+    payload = json.loads((out / "exp005_summary.json").read_text())
+    assert payload["ttl_grid"] == [0.001, 1.0000001, 1.0000002]
+    assert set(payload["results"]) == {"lru", "wlru-w4", "quota-0.5", "ttl-0.001", "ttl-1.0000001", "ttl-1.0000002"}
+    assert payload["median_think"] == think_time
+    assert (out / "exp005_real_ttl_sweep_hit_rate.png").stat().st_size > 0
+
+
+@pytest.mark.parametrize("ttl", ["0", "-1", "nan", "inf"])
+def test_exp005_invalid_explicit_ttl_rejected(tmp_path: Path, ttl: str) -> None:
+    result = subprocess.run([sys.executable, str(SCRIPT), "--ttl", ttl, "--out-dir", str(tmp_path / "out")],
+                            cwd=ROOT, capture_output=True, text=True, timeout=30)
+    assert result.returncode == 2
+    assert "finite positive" in result.stderr
+    assert not (tmp_path / "out").exists()
