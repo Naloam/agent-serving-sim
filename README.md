@@ -70,7 +70,7 @@ python -m pip install -e ".[dev,viz]"
 python experiments/exp005_real_trace_replay.py --out-dir ./replay-results
 ```
 
-该实验直接读取 `traces/real/` 根目录中已清洗的 coding/search trace（当前共 1,021 个请求）及 `calibration.json`，不读取 stream 子目录，不需要重新采集、API 密钥、模型或 Azure 数据。没有随机种子参数。输出 `exp005_summary.csv`、`exp005_summary.json` 和两张 TTL 扫描 PNG；JCT 是按标定参数计算的**模拟时间**，而非 GPU 实测延迟。CI 覆盖此命令的端到端回归。若自定义 trace 未包含某个 agent 类别，该类指标在 JSON 中为 null、CSV 中为空，图中不绘制整条缺失类别曲线。
+该实验直接读取 `traces/real/` 根目录中已清洗的 coding/search trace（当前共 1,021 个请求）及 `calibration.json`，不读取 stream 子目录，不需要重新采集、API 密钥、模型或 Azure 数据。没有随机种子参数。输出 `exp005_summary.csv`、`exp005_summary.json` 和两张 TTL 扫描 PNG；JCT 是按标定参数计算的**模拟时间**，而非 GPU 实测延迟。CI 覆盖此命令的端到端回归。若自定义 trace 未包含某个 agent 类别，该类指标在 JSON 中为 null、CSV 中为空，图中不绘制整条缺失类别曲线。若标定文件缺失、某项速率缺失或为 null，使用默认速率并在 stderr 和 JSON（effective_calibration、calibration_sources）注明；其他无效标定输入会报错，不覆盖已有报告。
 
 当自定义 trace 的轮间等待中位数为 0 或太小导致原有两位小数 TTL 档位为 0 时，脚本会明确报错而不伪造 TTL；可重复传入 `--ttl 0.001 --ttl 0.01 --ttl 1` 指定正的有限秒数，显式扫描值保存在 JSON 的 `ttl_grid` 字段。默认内置 trace 的扫描及历史输出不变。
 

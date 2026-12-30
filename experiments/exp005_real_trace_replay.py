@@ -17,8 +17,11 @@ import argparse
 import csv
 import json
 import math
+import os
+import stat
 import sys
 from pathlib import Path
+from typing import Any
 
 from ass.cache.policies import LRUPolicy, QuotaPolicy, TTLPolicy, WeightedLRUPolicy
 from ass.scheduler.serving import ServingConfig, ServingSim
@@ -35,6 +38,88 @@ TABLE_COLUMNS = (
     "jct_search",
     "jct_p95",
 )
+
+
+DEFAULT_RATES: dict[str, float] = {"prefill_tps": 5000.0, "decode_tps": 200.0}
+
+
+def _reject_constant(name: str) -> Any:
+    raise ValueError(f"non-finite JSON literal {name!r} is not allowed")
+
+
+def _finite_float(text: str) -> float:
+    value = float(text)  # e.g. "1e999" -> inf
+    if not math.isfinite(value):
+        raise ValueError(f"JSON number {text!r} overflows to a non-finite float")
+    return value
+
+
+def _object_no_duplicates(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    out: dict[str, Any] = {}
+    for key, value in pairs:
+        if key in out:
+            raise ValueError(f"duplicate JSON key {key!r}")
+        out[key] = value
+    return out
+
+
+def _validated_rate(field: str, value: Any) -> float:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise ValueError(
+            f"calibration field {field!r} must be a finite positive JSON number, "
+            f"got {type(value).__name__}"
+        )
+    try:
+        rate = float(value)  # huge int -> OverflowError
+    except OverflowError:
+        raise ValueError(f"calibration field {field!r}: integer too large for float") from None
+    if not math.isfinite(rate) or rate <= 0.0:
+        raise ValueError(f"calibration field {field!r} must be finite and > 0, got {value!r}")
+    if not math.isfinite(1.0 / rate):
+        raise ValueError(f"calibration field {field!r} is too small for finite token timing")
+    return rate
+
+
+def load_calibration(path: Path) -> tuple[dict, dict[str, float], dict[str, str]]:
+    if not isinstance(path, (str, os.PathLike)):
+        raise ValueError(f"calibration path must be a Path or str, got {type(path).__name__}")
+    path = Path(path)
+    try:
+        mode = path.stat().st_mode
+    except FileNotFoundError:
+        if path.is_symlink():
+            raise
+        return {}, dict(DEFAULT_RATES), {k: "default" for k in DEFAULT_RATES}
+    # Refuse directories, FIFOs, and special files before reading.
+    # This does not provide a filesystem race guarantee.
+    if not stat.S_ISREG(mode):
+        raise ValueError(f"calibration file {path} must be a regular file")
+    text = path.read_text(encoding="utf-8")
+    try:
+        doc = json.loads(
+            text,
+            parse_constant=_reject_constant,  # NaN / Infinity / -Infinity
+            parse_float=_finite_float,  # e.g. 1e999 anywhere in document
+            object_pairs_hook=_object_no_duplicates,
+        )
+    except (json.JSONDecodeError, RecursionError) as exc:
+        raise ValueError(f"calibration file {path} is not valid JSON: {exc}") from exc
+    if not isinstance(doc, dict):
+        raise ValueError(f"calibration file {path} must contain a JSON object at the top level")
+    if "calibration" not in doc or not isinstance(doc["calibration"], dict):
+        raise ValueError(f'calibration file {path} must contain a JSON object under "calibration"')
+    raw = doc["calibration"]
+    rates: dict[str, float] = {}
+    sources: dict[str, str] = {}
+    for field, default in DEFAULT_RATES.items():
+        value = raw.get(field)
+        if value is None:  # absent key or explicit null only
+            rates[field] = default
+            sources[field] = "default"
+        else:
+            rates[field] = _validated_rate(field, value)
+            sources[field] = "fitted"
+    return raw, rates, sources
 
 
 def positive_ttl(value: str) -> float:
@@ -115,14 +200,19 @@ def main(argv: list[str] | None = None) -> int:
         print(f"no traces found under {args.trace_dir}", file=sys.stderr)
         return 2
 
-    calibration = {}
-    calibration_path = Path(args.calibration)
-    if calibration_path.exists():
-        calibration = json.loads(calibration_path.read_text(encoding="utf-8"))["calibration"]
+    try:
+        calibration, effective_calibration, calibration_sources = load_calibration(Path(args.calibration))
+    except (ValueError, OSError) as exc:
+        print(f"invalid calibration: {exc}", file=sys.stderr)
+        return 2
+    defaults = [field for field, source in calibration_sources.items() if source == "default"]
+    if defaults:
+        values = ", ".join(f"{field}={effective_calibration[field]}" for field in defaults)
+        print(f"warning: default calibration rates in effect: {values}", file=sys.stderr)
     serving_config = ServingConfig(
         cache_capacity_tokens=args.capacity,
-        prefill_tps=calibration.get("prefill_tps") or 5000.0,
-        decode_tps=calibration.get("decode_tps") or 200.0,
+        prefill_tps=effective_calibration["prefill_tps"],
+        decode_tps=effective_calibration["decode_tps"],
         max_concurrent=args.max_concurrent,
         decode_chunks=args.decode_chunks,
         evict_tps=args.evict_tps,
@@ -190,6 +280,10 @@ def main(argv: list[str] | None = None) -> int:
             {
                 "capacity": args.capacity,
                 "calibration": calibration,
+                **({
+                    "effective_calibration": effective_calibration,
+                    "calibration_sources": calibration_sources,
+                } if defaults else {}),
                 "median_think": median_think,
                 **({"ttl_grid": ttl_grid} if args.ttl is not None else {}),
                 "results": {row["policy"]: row for row in rows},

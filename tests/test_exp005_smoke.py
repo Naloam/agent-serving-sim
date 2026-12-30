@@ -33,6 +33,8 @@ def test_exp005_bundled_replay_cli(tmp_path: Path) -> None:
     assert payload["capacity"] == 200_000
     calibration = json.loads((ROOT / "traces/real/calibration.json").read_text(encoding="utf-8"))
     assert payload["calibration"] == calibration["calibration"]
+    assert "effective_calibration" not in payload
+    assert "calibration_sources" not in payload
     assert math.isfinite(payload["median_think"]) and payload["median_think"] > 0
 
     rows = payload["results"]
@@ -137,3 +139,110 @@ def test_exp005_invalid_explicit_ttl_rejected(tmp_path: Path, ttl: str) -> None:
     assert result.returncode == 2
     assert "finite positive" in result.stderr
     assert not (tmp_path / "out").exists()
+
+
+@pytest.fixture
+def calibration_cli(tmp_path: Path) -> tuple[list[str], Path, Path]:
+    traces = tmp_path / "traces"
+    traces.mkdir()
+    write_trace([
+        TraceRequest("session", 1, 0., PromptBreakdown(10, 0, 0, 20), 8, 0., "coding", 1),
+        TraceRequest("session", 2, 1., PromptBreakdown(10, 0, 20, 10), 8, 1., "coding", 1),
+    ], traces / "trace.jsonl")
+    calibration = tmp_path / "calibration.json"
+    out = tmp_path / "out"
+    cmd = [sys.executable, str(SCRIPT), "--trace-dir", str(traces),
+           "--calibration", str(calibration), "--out-dir", str(out), "--ttl", "1"]
+    return cmd, calibration, out
+
+
+@pytest.mark.parametrize("contents, raw, expected, sources", [
+    (None, {}, {"prefill_tps": 5000.0, "decode_tps": 200.0},
+     {"prefill_tps": "default", "decode_tps": "default"}),
+    ('{"calibration":{"samples":2}}', {"samples": 2},
+     {"prefill_tps": 5000.0, "decode_tps": 200.0},
+     {"prefill_tps": "default", "decode_tps": "default"}),
+    ('{"calibration":{"prefill_tps":123.25,"decode_tps":null}}',
+     {"prefill_tps": 123.25, "decode_tps": None},
+     {"prefill_tps": 123.25, "decode_tps": 200.0},
+     {"prefill_tps": "fitted", "decode_tps": "default"}),
+])
+def test_exp005_calibration_fallback_provenance(calibration_cli, contents, raw, expected, sources):
+    cmd, calibration, out = calibration_cli
+    if contents is not None:
+        calibration.write_text(contents)
+    result = subprocess.run(cmd, cwd=ROOT, capture_output=True, text=True, timeout=60)
+    assert result.returncode == 0, result.stdout + result.stderr
+    payload = json.loads((out / "exp005_summary.json").read_text())
+    assert payload["calibration"] == raw
+    assert payload["effective_calibration"] == expected
+    assert payload["calibration_sources"] == sources
+    assert "default" in result.stderr.lower()
+    for field, source in sources.items():
+        if source == "default":
+            assert f"{field}={expected[field]}" in result.stderr
+
+
+@pytest.mark.parametrize("contents", [
+    '{"calibration":{"prefill_tps":0,"decode_tps":10}}',
+    '{"calibration":{"prefill_tps":true,"decode_tps":10}}',
+    '{"calibration":{"prefill_tps":"200","decode_tps":10}}',
+    '{"calibration":{"prefill_tps":-1,"decode_tps":10}}',
+    '{"calibration":{"prefill_tps":NaN,"decode_tps":10}}',
+    '{"calibration":{"prefill_tps":1e-999,"decode_tps":10}}',
+    '{"calibration":{"prefill_tps":1e-320,"decode_tps":10}}',
+    '{"calibration":{"prefill_tps":' + ("9" * 400) + ',"decode_tps":10}}',
+    '{"calibration":{"prefill_tps":100,"decode_tps":10,"extra":{"r2":1e999}}}',
+    '{"calibration":{"prefill_tps":100,"prefill_tps":200,"decode_tps":10}}',
+    '{"calibration":{"prefill_tps":100,"decode_tps":10,"metadata":{"x":1,"x":2}}}',
+    '{"calibration":[]}', '{}', '[1,2]', '{',
+])
+def test_exp005_bad_calibration_preserves_existing_report(calibration_cli, contents):
+    cmd, calibration, out = calibration_cli
+    calibration.write_text(contents)
+    out.mkdir()
+    existing = out / "exp005_summary.json"
+    existing.write_text("previous report")
+    result = subprocess.run(cmd, cwd=ROOT, capture_output=True, text=True, timeout=30)
+    assert result.returncode == 2
+    assert "calibration" in result.stderr.lower()
+    assert "Traceback" not in result.stderr
+    assert existing.read_text() == "previous report"
+    assert list(out.iterdir()) == [existing]
+
+
+@pytest.mark.parametrize("kind", ["directory", "dangling", "fifo"])
+def test_exp005_calibration_rejects_nonregular_path(calibration_cli, kind):
+    import os
+    cmd, calibration, out = calibration_cli
+    if kind == "directory":
+        calibration.mkdir()
+    elif kind == "dangling":
+        try:
+            calibration.symlink_to(calibration.with_name("not-present.json"))
+        except OSError:
+            pytest.skip("symlinks unavailable")
+    else:
+        if not hasattr(os, "mkfifo"):
+            pytest.skip("FIFO unavailable")
+        os.mkfifo(calibration)
+    result = subprocess.run(cmd, cwd=ROOT, capture_output=True, text=True, timeout=5)
+    assert result.returncode == 2
+    assert "calibration" in result.stderr.lower()
+    assert "Traceback" not in result.stderr
+    assert not out.exists()
+
+
+
+def test_exp005_valid_fitted_rates_and_integer_metadata(calibration_cli):
+    cmd, calibration, out = calibration_cli
+    raw = {"prefill_tps": 123.25, "decode_tps": 16.125, "metadata": {"samples": 10**400}}
+    calibration.write_text(json.dumps({"calibration": raw}))
+    result = subprocess.run(cmd, cwd=ROOT, capture_output=True, text=True, timeout=60)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "default calibration" not in result.stderr
+    assert "prefill_tps=123.25, decode_tps=16.125" in result.stdout
+    payload = json.loads((out / "exp005_summary.json").read_text())
+    assert payload["calibration"] == raw
+    assert "effective_calibration" not in payload
+    assert "calibration_sources" not in payload
