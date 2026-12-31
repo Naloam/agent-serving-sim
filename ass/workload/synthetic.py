@@ -47,7 +47,7 @@ class AgentProfile:
 class WorkflowConfig:
     """多 agent 工作流负载的参数（M5）。
 
-    会话组织为流（flow）：根会话按泊松到达；每条流共享一次抽取的
+    会话组织为流（flow）：根会话按泊松或 MMPP 到达；每条流共享一次抽取的
     system+tools 前导（跨 agent 类型复用，前缀流按 ``flow:`` 标识）；
     根会话在随机轮次结束后按转移概率 ``transitions[根类型]`` 派生子
     会话（子会话可再派生一层），派生延迟与子会话参数独立配置。
@@ -252,7 +252,7 @@ def _draw_tokens(rng: random.Random, mean: float, std: float) -> int:
 
 
 def _generate_workflow_trace(config: SyntheticConfig, seed: int) -> list[TraceRequest]:
-    """工作流负载：根会话泊松到达，流内共享前导，按转移矩阵派生子会话。"""
+    """工作流负载：根会话按泊松或 MMPP 到达，流内共享前导，按转移矩阵派生子会话。"""
     workflow = config.workflow
     rng = random.Random(seed)
     agent_types = list(config.agent_mix)
@@ -335,9 +335,16 @@ def _generate_workflow_trace(config: SyntheticConfig, seed: int) -> list[TraceRe
             names, weights = agent_types, agent_weights
         return rng.choices(names, weights=weights, k=count)
 
+    # MMPP is a process over root arrivals, independent of child generation.
+    # Keep the legacy interleaved Poisson draws when MMPP is absent, so existing
+    # workflow experiments remain reproducible for the same seeds.
+    root_arrivals = _session_arrival_draws(config, rng) if config.mmpp is not None else None
     session_clock = 0.0
     for index in range(config.num_sessions):
-        session_clock += rng.expovariate(config.session_arrival_rate)
+        if root_arrivals is None:
+            session_clock += rng.expovariate(config.session_arrival_rate)
+        else:
+            session_clock = root_arrivals[index]
         agent_type = rng.choices(agent_types, weights=agent_weights, k=1)[0]
         # 流级共享前导：一次抽取，流内全部成员相同（跨 agent 类型复用）
         system_len = _draw_tokens(rng, config.system_tokens_mean, config.system_tokens_std)

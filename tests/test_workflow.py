@@ -171,3 +171,29 @@ def test_transition_policy_without_workflow_falls_back_to_lru() -> None:
     tree.insert([Segment("sess:new", 50)], now=9.0, meta=NodeMeta(agent_type="coder"))
     victims = policy.select_victims(tree, 100, now=10.0)
     assert victims[0].segment.stream == "sess:old"
+
+
+def test_workflow_mmpp_uses_same_root_arrivals_as_plain_trace() -> None:
+    from dataclasses import replace
+
+    from ass.workload.synthetic import MMPPConfig
+
+    config = replace(WF_CONFIG, num_sessions=100, mmpp=MMPPConfig(
+        background_rate=0.05, burst_rate=2.0,
+        mean_background_s=20.0, mean_burst_s=5.0,
+    ))
+    trace = generate_trace(config, seed=13)
+    roots = [r.arrival_time for r in trace if r.turn_id == 1 and r.parent_session is None]
+    # Root arrivals are drawn by the same MMPP process, not by a Poisson fallback.
+    plain = replace(config, workflow=None, agent_profiles={})
+    expected = [r.arrival_time for r in generate_trace(plain, seed=13) if r.turn_id == 1]
+    assert roots == expected
+    assert trace == generate_trace(config, seed=13)
+    assert len(roots) == config.num_sessions
+    assert any(r.parent_session is not None for r in trace)
+    assert trace == sorted(trace, key=lambda r: r.arrival_time)
+
+    sim = ServingSim(ServingConfig(cache_capacity_tokens=100_000))
+    sim.submit_all(trace)
+    sim.run()
+    assert sim.collector.summary()["completed"] == len(trace)
