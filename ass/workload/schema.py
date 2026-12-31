@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import json
+import math
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any
@@ -80,7 +81,7 @@ class TraceRequest:
             raise TraceValidationError(f"turn_id must be an int >= 1, got {self.turn_id!r}")
         if not _is_number(self.arrival_time) or self.arrival_time < 0:
             raise TraceValidationError(
-                f"arrival_time must be a non-negative number, got {self.arrival_time!r}"
+                f"arrival_time must be a finite non-negative number, got {self.arrival_time!r}"
             )
         if not _is_int(self.output_tokens) or self.output_tokens < 0:
             raise TraceValidationError(
@@ -88,7 +89,7 @@ class TraceRequest:
             )
         if not _is_number(self.think_time) or self.think_time < 0:
             raise TraceValidationError(
-                f"think_time must be a non-negative number, got {self.think_time!r}"
+                f"think_time must be a finite non-negative number, got {self.think_time!r}"
             )
         if not isinstance(self.agent_type, str) or not self.agent_type:
             raise TraceValidationError("agent_type must be a non-empty string")
@@ -102,7 +103,13 @@ def _is_int(value: Any) -> bool:
 
 
 def _is_number(value: Any) -> bool:
-    return _is_int(value) or isinstance(value, float)
+    if not (_is_int(value) or isinstance(value, float)):
+        return False
+    try:
+        return math.isfinite(value)
+    except OverflowError:
+        # An integer outside the finite float range cannot be a simulation time.
+        return False
 
 
 def request_to_dict(request: TraceRequest) -> dict[str, Any]:
@@ -154,18 +161,21 @@ def read_trace(path: str | Path) -> list[TraceRequest]:
     """读取 JSONL trace；非法行抛出携带 文件:行号 的 TraceValidationError。"""
     file_path = Path(path)
     requests: list[TraceRequest] = []
-    for lineno, line in enumerate(file_path.read_text(encoding="utf-8").splitlines(), start=1):
-        stripped = line.strip()
-        if not stripped:
-            continue
-        try:
-            data = json.loads(stripped)
-        except json.JSONDecodeError as exc:
-            raise TraceValidationError(f"{file_path}:{lineno}: invalid JSON: {exc.msg}") from None
-        try:
-            requests.append(request_from_dict(data))
-        except TraceValidationError as exc:
-            raise TraceValidationError(f"{file_path}:{lineno}: {exc}") from None
+    # JSONL uses physical lines; str.splitlines() would also split U+0085,
+    # U+2028 and U+2029 inside perfectly valid JSON string values.
+    with file_path.open(encoding="utf-8") as handle:
+        for lineno, line in enumerate(handle, start=1):
+            stripped = line.strip()
+            if not stripped:
+                continue
+            try:
+                data = json.loads(stripped)
+            except json.JSONDecodeError as exc:
+                raise TraceValidationError(f"{file_path}:{lineno}: invalid JSON: {exc.msg}") from None
+            try:
+                requests.append(request_from_dict(data))
+            except TraceValidationError as exc:
+                raise TraceValidationError(f"{file_path}:{lineno}: {exc}") from None
     return requests
 
 
@@ -175,4 +185,4 @@ def write_trace(requests: list[TraceRequest], path: str | Path) -> None:
     file_path.parent.mkdir(parents=True, exist_ok=True)
     with file_path.open("w", encoding="utf-8") as handle:
         for request in requests:
-            handle.write(json.dumps(request_to_dict(request), ensure_ascii=False) + "\n")
+            handle.write(json.dumps(request_to_dict(request), ensure_ascii=False, allow_nan=False) + "\n")

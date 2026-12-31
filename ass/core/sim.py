@@ -17,10 +17,22 @@
 """
 
 import heapq
+import math
 from collections.abc import Iterator
 from itertools import count
 
 from ass.core.event import Event, EventCallback
+
+
+def _require_finite_time(value: float, name: str) -> None:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise ValueError(f"{name} must be a finite number")
+    try:
+        finite = math.isfinite(value)
+    except OverflowError:
+        finite = False
+    if not finite:
+        raise ValueError(f"{name} must be a finite number")
 
 
 class Simulation:
@@ -51,6 +63,7 @@ class Simulation:
         kind: str = "",
     ) -> Event:
         """在绝对时间 ``time`` 入队一个事件并返回其句柄。"""
+        _require_finite_time(time, "event time")
         if time < self._now:
             raise ValueError(
                 f"cannot schedule event in the past: time={time}, now={self._now}"
@@ -78,6 +91,8 @@ class Simulation:
         返回执行结束时的模拟时间（停在最后一个已执行事件的时间上，
         不会凭空快进到 ``until``）。
         """
+        if until is not None:
+            _require_finite_time(until, "until")
         while self._heap:
             if until is not None and self._heap[0].time > until:
                 break

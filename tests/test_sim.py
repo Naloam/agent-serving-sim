@@ -93,3 +93,31 @@ def test_schedule_at_now_is_allowed() -> None:
     sim.schedule(3.0, lambda: fired.append(1))
     sim.run()
     assert fired == [1]
+
+
+@pytest.mark.parametrize("time", [float("nan"), float("inf"), float("-inf"), 10**400, True, "1"])
+def test_invalid_event_time_does_not_mutate_queue(time) -> None:
+    sim = Simulation()
+    calls = []
+    sim.schedule(1.0, lambda: calls.append("ok"))
+    with pytest.raises(ValueError, match="finite"):
+        sim.schedule(time)
+    assert sim.pending == 1
+    assert sim.now == 0
+    sim.run()
+    assert calls == ["ok"]
+    assert sim.now == 1.0
+
+
+@pytest.mark.parametrize("until", [float("nan"), float("inf"), float("-inf"), True, "1"])
+def test_invalid_horizon_does_not_consume_events(until) -> None:
+    sim = Simulation()
+    calls = []
+    sim.schedule(1.0, lambda: calls.append("ok"))
+    with pytest.raises(ValueError, match="finite"):
+        sim.run(until=until)
+    assert calls == []
+    assert sim.pending == 1
+    assert sim.now == 0
+    sim.run()
+    assert calls == ["ok"]
