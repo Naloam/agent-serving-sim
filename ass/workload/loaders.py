@@ -269,7 +269,7 @@ def _parse_timestamp(value: str) -> float:
     return datetime.strptime(value, TIMESTAMP_FORMAT).replace(tzinfo=timezone.utc).timestamp()
 
 
-def _parse_token_count(raw: str) -> int:
+def parse_csv_token_count(raw: str) -> int:
     """token 列解析：接受整数或整值浮点写法（如 ``2162.0``，BurstGPT 等
     数据集）；负值、非有限值（inf/nan，含 ``1e999`` 溢出）、非数值或小数
     抛 ValueError 由调用方跳过该行。"""
@@ -282,10 +282,28 @@ def _parse_token_count(raw: str) -> int:
     return int(value)
 
 
+def parse_csv_timestamp(raw: str) -> float:
+    """Parse finite epoch seconds or ISO timestamps; naive ISO values mean UTC."""
+    raw = raw.strip()
+    try:
+        value = float(raw)
+    except ValueError:
+        try:
+            date = datetime.fromisoformat(raw)
+            if date.tzinfo is None:
+                date = date.replace(tzinfo=timezone.utc)
+            value = date.timestamp()
+        except (ValueError, OverflowError, OSError) as exc:
+            raise ValueError(f"invalid timestamp: {raw!r}") from exc
+    if not math.isfinite(value):
+        raise ValueError(f"invalid timestamp: {raw!r}")
+    return value
+
+
 def arrival_times_from_csv(path: str | Path, time_column: int = 0) -> list[float]:
     """读取外部到达时间戳 CSV（M5-B；BurstGPT / AzureLLMInferenceDataset 等）。
 
-    期望每行一个请求，``time_column`` 列为到达时刻（epoch 秒或 ISO 时间）。
+    期望每行一个请求，``time_column`` 列为到达时刻（epoch 秒或 ISO 时间，无时区时按 UTC）。
     无法解析的行跳过；返回升序的**相对到达秒**（首个请求为 0）。
     """
     file_path = Path(path)
@@ -294,17 +312,9 @@ def arrival_times_from_csv(path: str | Path, time_column: int = 0) -> list[float
         for row in csv.reader(handle):
             if not row or len(row) <= time_column:
                 continue
-            raw = row[time_column].strip()
-            if not raw or (not raw[0].isdigit() and raw[0] not in "+-"):
-                continue  # 表头 / 空行
             try:
-                value = float(raw)
+                value = parse_csv_timestamp(row[time_column])
             except ValueError:
-                try:  # ISO 时间戳兜底
-                    value = datetime.fromisoformat(raw.replace("Z", "+00:00")).timestamp()
-                except ValueError:
-                    continue
-            if not math.isfinite(value):
                 continue
             times.append(value)
     if not times:
@@ -370,7 +380,7 @@ def real_tokens_trace_from_csv(
     turn-1 请求，``system`` 段承载共享前缀（同一服务的系统提示，制造真实
     缓存压力），``new = max(0, 上下文 − 前缀)``（上下文小于前缀时总 prompt
     以前缀为下限），生成 token 原样保留。到达时间归一为相对首请求的秒数，
-    行按时间排序；时间戳可为 epoch 秒或 ISO 8601，token 列接受整数或
+    行按时间排序；时间戳可为 epoch 秒或 ISO 8601（无时区时按 UTC），token 列接受整数或
     浮点写法，无法解析的行跳过。
     """
     file_path = Path(path)
@@ -379,21 +389,10 @@ def real_tokens_trace_from_csv(
         for row in csv.reader(handle):
             if len(row) <= max(time_column, context_column, generated_column):
                 continue
-            raw_time = row[time_column].strip()
-            if not raw_time or not raw_time[0].isdigit():
-                continue  # 表头 / 空行
             try:
-                arrival = float(raw_time)
-            except ValueError:
-                try:
-                    arrival = datetime.fromisoformat(raw_time.replace("Z", "+00:00")).timestamp()
-                except ValueError:
-                    continue
-            if not math.isfinite(arrival):
-                continue
-            try:
-                context = _parse_token_count(row[context_column])
-                generated = _parse_token_count(row[generated_column])
+                arrival = parse_csv_timestamp(row[time_column])
+                context = parse_csv_token_count(row[context_column])
+                generated = parse_csv_token_count(row[generated_column])
             except ValueError:
                 continue
             rows.append((arrival, context, generated))

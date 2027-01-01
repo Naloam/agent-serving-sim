@@ -100,3 +100,31 @@ def test_arrival_csv_skips_non_finite_timestamps(tmp_path) -> None:
     path = tmp_path / "nonfinite.csv"
     path.write_text("timestamp\n1e999\n10.0\n-inf\n+nan\n12.0\n", encoding="utf-8")
     assert arrival_times_from_csv(path) == [0.0, 2.0]
+
+
+def test_csv_iso_without_offset_is_utc_independent_of_host(tmp_path, monkeypatch) -> None:
+    import time
+    from ass.workload.loaders import real_tokens_trace_from_csv
+    from experiments.exp012_real_arrival_replay import derive_windows
+
+    if not hasattr(time, "tzset"):
+        import pytest
+        pytest.skip("tzset is not available")
+    source = tmp_path / "timestamps.csv"
+    source.write_text(
+        "2026-03-08T01:59:59,200,9\n"
+        "2026-03-08T02:00:01Z,100,8\n"
+        "2026-03-08T03:00:02+01:00,300,7\n",
+        encoding="utf-8",
+    )
+    try:
+        with monkeypatch.context() as patch:
+            patch.setenv("TZ", "EST5EDT,M3.2.0/2,M11.1.0/2")
+            time.tzset()
+            assert arrival_times_from_csv(source) == [0, 2, 3]
+            assert [r.arrival_time for r in real_tokens_trace_from_csv(source, preamble_tokens=0)] == [0, 2, 3]
+            windows = derive_windows(source, tmp_path / "windows")
+            assert windows["burst"] == [1, 2]
+            assert windows["calm"] == [59, 61, 62]
+    finally:
+        time.tzset()

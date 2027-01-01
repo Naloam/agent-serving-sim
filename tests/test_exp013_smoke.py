@@ -175,6 +175,13 @@ def test_replay_cache_tracks_the_requested_csv(tmp_path: Path) -> None:
     run(second, 3)  # same cache directory, different source
     assert "re-deriving" not in run(second, 3)
 
+    stamp = tmp_path / "windows" / ".source.json"
+    old_stamp = json.loads(stamp.read_text(encoding="utf-8"))
+    old_stamp.pop("parser_version", None)
+    stamp.write_text(json.dumps(old_stamp), encoding="utf-8")
+    assert "re-deriving" in run(second, 3)
+    assert "re-deriving" not in run(second, 3)
+
     (tmp_path / "windows" / "burst_tokens.csv").unlink()
     assert "re-deriving" in run(second, 3)  # recover a partially deleted cache
     assert "re-deriving" not in run(second, 3)
@@ -202,3 +209,49 @@ def run_with_cached_windows(
          "--out-dir", str(tmp_path / "results")],
         cwd=tmp_path, capture_output=True, text=True, timeout=30, check=False,
     )
+
+
+@pytest.mark.parametrize("bad_time", ["invalid", "1e999"])
+def test_real_window_extraction_preserves_valid_token_rows(tmp_path: Path, bad_time: str) -> None:
+    from experiments.exp012_real_arrival_replay import derive_windows
+    from ass.workload.loaders import real_tokens_trace_from_csv
+
+    source = tmp_path / "source.csv"
+    source.write_text(
+        "TIMESTAMP,ContextTokens,GeneratedTokens\n"
+        "120.00,200,9\n"
+        "120.00,100.0,8.0\n"
+        "120.25,300,1.5\n"
+        "120.50,-3,7\n"
+        "120.75,400,6\n"
+        f"{bad_time},500,5\n"
+        "invalid,600,4\n",
+        encoding="utf-8",
+    )
+    window_dir = tmp_path / "windows"
+    windows = derive_windows(source, window_dir)
+    assert windows == {"burst": [0, 0, .25, .5, .75], "calm": [0, 0, .25, .5, .75]}
+    direct = real_tokens_trace_from_csv(source, preamble_tokens=0)
+    for name in windows:
+        cached = real_tokens_trace_from_csv(window_dir / f"{name}_tokens.csv", preamble_tokens=0)
+        assert cached == direct
+    assert [(r.arrival_time, r.prompt.total, r.output_tokens) for r in direct] == [
+        (0, 200, 9), (0, 100, 8), (.75, 400, 6),
+    ]
+
+
+def test_real_window_cli_preserves_integral_float_tokens(tmp_path: Path) -> None:
+    source = tmp_path / "azure.csv"
+    source.write_text(
+        "TIMESTAMP,ContextTokens,GeneratedTokens\n"
+        "120.00,200.0,9.0\n"
+        "120.25,100,8\n"
+        "120.50,300,1.5\n"
+        "1e999,500,5\n",
+        encoding="utf-8",
+    )
+    result = run_with_cached_windows(tmp_path)
+    assert result.returncode == 0, result.stdout + result.stderr
+    summary = json.loads((tmp_path / "results" / "exp013_summary.json").read_text("utf-8"))
+    assert {row["requests"] for row in summary["rows"] if row["mode"] == "tokens"} == {2}
+    assert {row["requests"] for row in summary["rows"] if row["mode"] == "sessions"} == {3}

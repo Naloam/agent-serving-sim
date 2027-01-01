@@ -52,6 +52,8 @@ from ass.scheduler.serving import ServingConfig, ServingSim
 from ass.viz.plots import plot_sweep
 from ass.workload.loaders import (
     arrival_times_from_csv,
+    parse_csv_timestamp,
+    parse_csv_token_count,
     real_tokens_trace_from_csv,
 )
 from ass.workload.schema import TraceRequest, read_trace
@@ -109,6 +111,7 @@ def _window_source(azure_csv: Path) -> dict[str, str | int] | None:
     except FileNotFoundError:
         return None
     return {
+        "parser_version": 2,
         "path": str(azure_csv.resolve()),
         "size": stat.st_size,
         "mtime_ns": stat.st_mtime_ns,
@@ -124,18 +127,10 @@ def derive_windows(azure_csv: Path, window_dir: Path) -> dict[str, list[float]]:
         for row in csv.reader(handle):
             if not row:
                 continue
-            raw = row[0].strip()
-            if not raw or not raw[0].isdigit():
-                continue
             try:
-                ts = float(raw)
+                ts = parse_csv_timestamp(row[0])
             except ValueError:
-                from datetime import datetime
-
-                try:
-                    ts = datetime.fromisoformat(raw.replace("Z", "+00:00")).timestamp()
-                except ValueError:
-                    continue
+                continue
             per_minute[int(ts // 60)] = per_minute.get(int(ts // 60), 0) + 1
 
     if not per_minute:
@@ -157,24 +152,17 @@ def derive_windows(azure_csv: Path, window_dir: Path) -> dict[str, list[float]]:
         for row in csv.reader(handle):
             if not row:
                 continue
-            raw = row[0].strip()
-            if not raw or not raw[0].isdigit():
-                continue
             try:
-                ts = float(raw)
+                ts = parse_csv_timestamp(row[0])
             except ValueError:
-                from datetime import datetime
-
-                try:
-                    ts = datetime.fromisoformat(raw.replace("Z", "+00:00")).timestamp()
-                except ValueError:
-                    continue
+                continue
             for name, (start, duration) in spans.items():
                 if start <= ts < start + duration:
                     windows.setdefault(name, []).append(ts - start)
                     try:
                         token_rows.setdefault(name, []).append(
-                            (ts - start, int(row[1]), int(row[2])))
+                            (ts - start, parse_csv_token_count(row[1]),
+                             parse_csv_token_count(row[2])))
                     except (ValueError, IndexError):
                         pass  # token 列缺失/非整数的行只计入到达
 
@@ -188,7 +176,7 @@ def derive_windows(azure_csv: Path, window_dir: Path) -> dict[str, list[float]]:
         (window_dir / f"{name}.txt").write_text(
             "\n".join(f"{t:.6f}" for t in arrivals) + "\n", encoding="utf-8"
         )
-        rows_sorted = sorted(token_rows.get(name, []))
+        rows_sorted = sorted(token_rows.get(name, []), key=lambda row: row[0])
         with (window_dir / f"{name}_tokens.csv").open("w", encoding="utf-8", newline="") as h:
             writer = csv.writer(h)
             writer.writerow(["TIMESTAMP", "ContextTokens", "GeneratedTokens"])
