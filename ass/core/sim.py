@@ -75,15 +75,18 @@ class Simulation:
             kind=kind,
             callback=callback,
         )
+        event._on_cancel = self._decrement_pending
         heapq.heappush(self._heap, event)
         self._active += 1
         return event
 
     def cancel(self, event: Event) -> None:
-        """取消事件（幂等）：已取消的事件不会触发回调。"""
-        if not event.cancelled:
-            event.cancelled = True
-            self._active -= 1
+        """取消本模拟器尚未执行的事件（幂等）。其他事件不受影响。"""
+        if event._on_cancel == self._decrement_pending:
+            event.cancel()
+
+    def _decrement_pending(self) -> None:
+        self._active -= 1
 
     def run(self, until: float | None = None) -> float:
         """执行事件直到队列耗尽或下一事件时间晚于 ``until``。
@@ -99,7 +102,8 @@ class Simulation:
             event = heapq.heappop(self._heap)
             if event.cancelled:
                 continue
-            self._active -= 1
+            event._on_cancel = None
+            self._decrement_pending()
             self._now = event.time
             if event.callback is not None:
                 event.callback()

@@ -23,7 +23,17 @@ class Event:
     kind: str = field(default="", compare=False)
     callback: EventCallback | None = field(default=None, compare=False)
     cancelled: bool = field(default=False, compare=False)
+    # 仅待执行的事件持有计数通知；不参与构造、排序或 repr。
+    _on_cancel: Callable[[], None] | None = field(
+        default=None, init=False, compare=False, repr=False
+    )
 
     def cancel(self) -> None:
         """将事件标记为取消：到达队首时被跳过，回调不触发。"""
+        if self.cancelled:
+            return
         self.cancelled = True
+        notify = self._on_cancel
+        self._on_cancel = None
+        if notify is not None:
+            notify()

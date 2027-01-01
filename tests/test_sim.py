@@ -121,3 +121,65 @@ def test_invalid_horizon_does_not_consume_events(until) -> None:
     assert sim.now == 0
     sim.run()
     assert calls == ["ok"]
+
+
+def test_direct_event_cancel_updates_pending_once() -> None:
+    sim = Simulation()
+    calls = []
+    event = sim.schedule(1.0, lambda: calls.append("cancelled"))
+    sim.schedule(2.0, lambda: calls.append("live"))
+    event.cancel()
+    assert sim.pending == 1
+    event.cancel()
+    sim.cancel(event)
+    assert sim.pending == 1
+    sim.run()
+    assert calls == ["live"]
+    assert sim.pending == 0
+
+
+def test_cancel_completed_or_current_event_is_noop() -> None:
+    sim = Simulation()
+    counts = []
+    event = sim.schedule(1.0, lambda: (sim.cancel(event), counts.append(sim.pending)))
+    sim.schedule(2.0)
+    sim.run(until=1.0)
+    assert counts == [1]
+    sim.cancel(event)
+    assert sim.pending == 1
+    sim.run()
+    assert sim.pending == 0
+
+
+def test_cancel_foreign_and_standalone_event_does_not_mutate() -> None:
+    from ass.core.event import Event
+    first, second = Simulation(), Simulation()
+    calls = []
+    local = first.schedule(1.0, lambda: calls.append("first"))
+    foreign = second.schedule(1.0, lambda: calls.append("second"))
+    standalone = Event(time=1.0)
+    assert local == foreign == standalone  # identity, not dataclass equality
+    first.cancel(foreign)
+    first.cancel(standalone)
+    assert not foreign.cancelled
+    assert not standalone.cancelled
+    assert first.pending == second.pending == 1
+    first.run()
+    second.run()
+    assert calls == ["first", "second"]
+    assert first.pending == second.pending == 0
+
+
+def test_callback_exception_still_retires_event() -> None:
+    sim = Simulation()
+    def fail() -> None:
+        raise RuntimeError("failed callback")
+    event = sim.schedule(1.0, fail)
+    sim.schedule(2.0)
+    with pytest.raises(RuntimeError, match="failed callback"):
+        sim.run()
+    event.cancel()
+    sim.cancel(event)
+    assert sim.pending == 1
+    sim.run()
+    assert sim.pending == 0
