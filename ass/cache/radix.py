@@ -14,6 +14,7 @@
 
 from __future__ import annotations
 
+from collections import Counter
 from collections.abc import Iterable, Iterator, Sequence
 from dataclasses import dataclass
 from itertools import count
@@ -54,6 +55,7 @@ class RadixNode:
         "created_seq",
         "priority",
         "agent_type",
+        "_owner",
     )
 
     def __init__(
@@ -67,6 +69,9 @@ class RadixNode:
     ) -> None:
         self.segment = segment
         self.parent = parent
+        # A root owns a unique identity, inherited by all live descendants.
+        # Detachment clears it; membership checks never walk long radix chains.
+        self._owner = parent._owner if parent is not None else object()
         self.children: dict[str, RadixNode] = {}
         self.refcount = 0
         self.last_access = now
@@ -173,18 +178,27 @@ class RadixTree:
 
     def evict(self, node: RadixNode) -> int:
         """摘除一个可淘汰叶子节点，返回释放的 token 数。"""
+        self._require_live_node(node)
         if not node.evictable:
             raise ValueError("node is not evictable (must be an unreferenced leaf)")
+        assert node.parent is not None
         del node.parent.children[node.segment.stream]
         self._used -= node.segment.length
+        node.parent = None
+        node._owner = None
         return node.segment.length
 
     def release(self, nodes: Iterable[RadixNode]) -> None:
         """归还一批 pin 的节点（引用计数减一）。"""
-        for node in nodes:
-            if node.refcount <= 0:
-                raise ValueError("release called on a node that is not pinned")
-            node.refcount -= 1
+        # Count first so invalid/stale/foreign handles or excess repeated
+        # releases cannot partially mutate a previously valid prefix.
+        counts = Counter(nodes)
+        for node, count in counts.items():
+            self._require_live_node(node)
+            if node.refcount < count:
+                raise ValueError("release called on a node that is not pinned enough times")
+        for node, count in counts.items():
+            node.refcount -= count
 
     def evictable_leaves(self) -> list[RadixNode]:
         """按深度优先（插入序）列出所有可淘汰叶子。"""
@@ -198,17 +212,20 @@ class RadixTree:
         续接语义保证命中不受影响）。同 stream 槽位已被**他者**的链式
         子节点占据时返回 ``None``（同会话轮次重叠时可能发生）：无法
         在位延伸也不可覆盖，调用方按"本段增长不缓存"处理。调用方须
-        自行保证容量。
+        保证容量；若发生实际增长且容量不足，抛出 ValueError。
         """
+        self._require_live_node(leaf)
         if add_tokens <= 0:
             return leaf
+        if not leaf.is_leaf and leaf.segment.stream in leaf.children:
+            return None  # 槽位被后续轮次的链式子节点占用，不可覆盖
+        if add_tokens > self.free_tokens:
+            raise ValueError("grow exceeds available cache capacity")
         if leaf.is_leaf:
             stream, length = leaf.segment
             leaf.segment = Segment(stream, length + add_tokens)
             self._used += add_tokens
             return leaf
-        if leaf.segment.stream in leaf.children:
-            return None  # 槽位被后续轮次的链式子节点占用，不可覆盖
         child = RadixNode(
             segment=Segment(leaf.segment.stream, add_tokens),
             parent=leaf,
@@ -247,12 +264,18 @@ class RadixTree:
                 and node.refcount == 0
                 and now - node.last_access > ttl
             ):
-                del node.parent.children[node.segment.stream]
-                freed += node.segment.length
-                self._used -= node.segment.length
+                freed += self.evict(node)
         return freed
 
     # ---- 内部实现 ----
+
+    def _require_live_node(self, node: RadixNode) -> None:
+        if (
+            node._owner is not self._root._owner
+            or node.parent is None
+            or node.parent.children.get(node.segment.stream) is not node
+        ):
+            raise ValueError("node is not a live member of this tree")
 
     def _iter_leaves(self, node: RadixNode) -> Iterator[RadixNode]:
         # 迭代器栈 DFS：与递归版产出顺序逐一对齐（兄弟按插入序、深度优先，

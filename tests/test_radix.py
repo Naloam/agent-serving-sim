@@ -168,3 +168,102 @@ def test_deep_session_chain_survives_iteration_and_sweep() -> None:
     freed = tree.sweep_expired(now=float(turns) + 100.0, ttl=10.0)
     assert freed == used_before
     assert tree.used_tokens == 0
+
+def test_evict_stale_handle_does_not_delete_replacement() -> None:
+    tree = RadixTree(100)
+    old = tree.insert(segs(("a", 5)))[0]
+    assert tree.evict(old) == 5
+    replacement = tree.insert(segs(("a", 8)))[0]
+    with pytest.raises(ValueError):
+        tree.evict(old)
+    assert tree.used_tokens == 8
+    assert tree.match(segs(("a", 8))).path == [replacement]
+    assert not old.evictable
+
+
+def test_expired_handles_cannot_be_grown_or_evicted() -> None:
+    tree = RadixTree(100)
+    node = tree.insert(segs(("a", 5)), now=0)[0]
+    assert tree.sweep_expired(now=10, ttl=1) == 5
+    with pytest.raises(ValueError):
+        tree.grow(node, 3)
+    with pytest.raises(ValueError):
+        tree.evict(node)
+    assert tree.used_tokens == 0
+    assert tree.match(segs(("a", 8))).hit_tokens == 0
+
+
+def test_foreign_nodes_never_mutate_either_tree() -> None:
+    a, b = RadixTree(100), RadixTree(100)
+    a.insert(segs(("x", 4)))
+    foreign = b.insert(segs(("x", 9)))[0]
+    with pytest.raises(ValueError):
+        a.evict(foreign)
+    with pytest.raises(ValueError):
+        a.grow(foreign, 5)
+    b.match(segs(("x", 9)), pin=True)
+    local = a.match(segs(("x", 4)), pin=True).path[0]
+    with pytest.raises(ValueError):
+        a.release(iter([local, foreign]))
+    assert local.refcount == foreign.refcount == 1
+    assert a.used_tokens == 4 and b.used_tokens == 9
+    assert a.match(segs(("x", 4))).hit_tokens == 4
+    assert b.match(segs(("x", 9))).hit_tokens == 9
+
+
+def test_release_validates_entire_batch_before_decrementing() -> None:
+    tree = RadixTree(100)
+    a, b = tree.insert(segs(("a", 5), ("b", 6)), pin=True)
+    with pytest.raises(ValueError):
+        tree.release([a, b, b])
+    assert a.refcount == b.refcount == 1
+    tree.match(segs(("a", 5), ("b", 6)), pin=True)
+    tree.release(iter([a, b, a, b]))
+    assert a.refcount == b.refcount == 0
+
+
+def test_grow_rejects_root_and_capacity_overflow() -> None:
+    tree = RadixTree(10)
+    leaf = tree.insert(segs(("a", 8)), pin=True)[0]
+    with pytest.raises(ValueError):
+        tree.grow(tree._root, 1)
+    with pytest.raises(ValueError):
+        tree.grow(leaf, 3)
+    assert tree.used_tokens == 8
+    assert leaf.token_count == 8
+    assert tree.grow(leaf, 2) is leaf
+    assert tree.used_tokens == 10
+
+
+def test_split_tail_retains_valid_ownership_and_new_chain_can_release() -> None:
+    tree = RadixTree(100)
+    tail = tree.insert(segs(("a", 10)), pin=True)[0]
+    top, branch = tree.insert(segs(("a", 4), ("b", 3)), pin=True)
+    assert tail.parent is top
+    tree.release([tail, top, branch])
+    assert tree.evict(tail) == 6
+    grown = tree.grow(top, 2)
+    assert grown is not None and grown.parent is top
+    grown.refcount += 1
+    tree.release([grown])
+    assert tree.evict(grown) == 2
+    assert tree.match(segs(("a", 4), ("b", 3))).hit_tokens == 7
+    assert tree.used_tokens == 7
+
+
+def test_occupied_chain_returns_none_even_when_cache_is_full() -> None:
+    tree = RadixTree(10)
+    tree.insert(segs(("a", 10)))
+    top = tree.insert(segs(("a", 4)))[0]
+    assert tree.used_tokens == 10
+    assert tree.grow(top, 1) is None
+    assert tree.used_tokens == 10
+    assert tree.match(segs(("a", 10))).hit_tokens == 10
+
+
+def test_release_rejects_root_even_if_refcount_is_nonzero() -> None:
+    tree = RadixTree(100)
+    tree._root.refcount = 1  # Simulate a malformed caller-provided handle.
+    with pytest.raises(ValueError):
+        tree.release([tree._root])
+    assert tree._root.refcount == 1
