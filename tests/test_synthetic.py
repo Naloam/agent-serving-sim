@@ -5,7 +5,7 @@ from collections import defaultdict
 
 import pytest
 
-from ass.workload.synthetic import SyntheticConfig, generate_trace
+from ass.workload.synthetic import MMPPConfig, SyntheticConfig, WorkflowConfig, generate_trace
 from ass.workload.schema import write_trace, read_trace
 
 
@@ -166,3 +166,42 @@ def _close(value: float, expected: float, rel: float) -> bool:
 
 def pytest_approx(value: float, expected: float, rel: float) -> bool:
     return abs(value - expected) <= rel * abs(expected)
+
+
+@pytest.mark.parametrize("value", [float("nan"), float("inf"), 5e-324, True])
+@pytest.mark.parametrize("field", ["background_rate", "burst_rate", "mean_background_s", "mean_burst_s"])
+def test_mmpp_rejects_unusable_timescales(field, value) -> None:
+    with pytest.raises(ValueError, match=field):
+        MMPPConfig(**{field: value})
+
+
+@pytest.mark.parametrize("value", [float("nan"), float("inf"), 5e-324, True])
+@pytest.mark.parametrize("field", ["session_arrival_rate", "est_prefill_tps", "est_decode_tps"])
+def test_synthetic_rejects_unusable_rates(field, value) -> None:
+    with pytest.raises(ValueError, match=field):
+        SyntheticConfig(**{field: value})
+
+
+@pytest.mark.parametrize("weights", [{"coding": 2.0, "search": -1.0},
+                                     {"coding": float("nan")},
+                                     {"coding": float("inf")},
+                                     {"coding": True},
+                                     {"coding": 1e308, "search": 1e308}])
+def test_invalid_agent_weights_are_rejected(weights) -> None:
+    with pytest.raises(ValueError, match="agent_mix"):
+        SyntheticConfig(agent_mix=weights)
+
+
+def test_rejects_invalid_priority_and_workflow_weights() -> None:
+    with pytest.raises(ValueError, match="priority_mix"):
+        SyntheticConfig(priority_mix={1: 2, 2: -1})
+    with pytest.raises(ValueError, match="transitions"):
+        SyntheticConfig(workflow=WorkflowConfig(transitions={"coding": {"search": 2, "coding": -1}}))
+
+
+def test_zero_weights_are_valid_and_unsampled() -> None:
+    config = SyntheticConfig(num_sessions=12, turns_per_session=2,
+                             agent_mix={"coding": 2, "search": 0}, priority_mix={1: 1, 3: 0})
+    trace = generate_trace(config, 42)
+    assert {r.agent_type for r in trace} == {"coding"}
+    assert {r.priority for r in trace} == {1}

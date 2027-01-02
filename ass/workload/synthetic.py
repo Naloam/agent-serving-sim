@@ -16,11 +16,39 @@
 
 from __future__ import annotations
 
+import math
 import random
 from dataclasses import dataclass, field
 from typing import Mapping
 
 from ass.workload.schema import PromptBreakdown, TraceRequest
+
+
+def _finite_number(value: object) -> bool:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return False
+    try:
+        return math.isfinite(value)
+    except OverflowError:
+        return False
+
+
+def _require_positive_scale(value: float, name: str) -> None:
+    # Exponential arrival/holding times and service estimates use reciprocals.
+    # NaN, infinity, or subnormal rates with infinite reciprocals can produce
+    # invalid timestamps or zero-duration MMPP state switches indefinitely.
+    if not _finite_number(value) or value <= 0 or not math.isfinite(1.0 / value):
+        raise ValueError(f"{name} must be positive and finite with a finite reciprocal")
+
+
+def _validate_weights(weights: Mapping, name: str) -> None:
+    if not isinstance(weights, Mapping) or not weights:
+        raise ValueError(f"{name} must be non-empty with positive total weight")
+    if any(not _finite_number(weight) or weight < 0 for weight in weights.values()):
+        raise ValueError(f"{name} weights must be finite non-negative numbers")
+    total = sum(weights.values())
+    if not _finite_number(total) or total <= 0:
+        raise ValueError(f"{name} must have a finite positive total weight")
 
 
 @dataclass(frozen=True)
@@ -77,8 +105,7 @@ class MMPPConfig:
 
     def __post_init__(self) -> None:
         for name in ("background_rate", "burst_rate", "mean_background_s", "mean_burst_s"):
-            if getattr(self, name) <= 0:
-                raise ValueError(f"{name} must be positive")
+            _require_positive_scale(getattr(self, name), name)
 
 
 @dataclass(frozen=True)
@@ -117,29 +144,25 @@ class SyntheticConfig:
             raise ValueError(f"num_sessions must be positive, got {self.num_sessions}")
         if self.turns_per_session <= 0:
             raise ValueError(f"turns_per_session must be positive, got {self.turns_per_session}")
-        if self.session_arrival_rate <= 0:
-            raise ValueError(f"session_arrival_rate must be positive, got {self.session_arrival_rate}")
+        _require_positive_scale(self.session_arrival_rate, "session_arrival_rate")
         for name in ("system_tokens", "tools_tokens", "new_tokens", "output_tokens"):
             mean = getattr(self, f"{name}_mean")
             std = getattr(self, f"{name}_std")
             if mean < 0 or std < 0:
                 raise ValueError(f"{name}_mean/_std must be non-negative")
-        if not self.agent_mix or sum(self.agent_mix.values()) <= 0:
-            raise ValueError("agent_mix must be non-empty with positive weights")
-        if not self.priority_mix or sum(self.priority_mix.values()) <= 0:
-            raise ValueError("priority_mix must be non-empty with positive weights")
+        _validate_weights(self.agent_mix, "agent_mix")
+        _validate_weights(self.priority_mix, "priority_mix")
         known_types = set(self.agent_mix)
         if self.workflow is not None:
             for source, targets in self.workflow.transitions.items():
-                if not targets or sum(targets.values()) <= 0:
-                    raise ValueError(f"transitions[{source!r}] must have positive weights")
+                _validate_weights(targets, f"transitions[{source!r}]")
                 known_types.add(source)
                 known_types.update(targets)
         unknown = set(self.agent_profiles) - known_types
         if unknown:
             raise ValueError(f"agent_profiles for unknown agent types: {sorted(unknown)}")
-        if self.est_prefill_tps <= 0 or self.est_decode_tps <= 0:
-            raise ValueError("est_prefill_tps and est_decode_tps must be positive")
+        _require_positive_scale(self.est_prefill_tps, "est_prefill_tps")
+        _require_positive_scale(self.est_decode_tps, "est_decode_tps")
 
     def profile(self, agent_type: str) -> AgentProfile:
         """取该类型的覆盖（无则返回空 profile，即全部沿用全局）。"""
