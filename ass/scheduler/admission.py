@@ -19,13 +19,14 @@
 非 FIFO 策略返回完整偏好序，被缓存容量阻塞的候选自然被跳过（后续
 候选仍可准入），这是与基线的语义差异，由实验（exp011/exp013）度量。
 
-观察钩子：内核在准入成功/完成时回调 :meth:`AdmissionPolicy.on_admit` /
-:meth:`AdmissionPolicy.on_complete`（默认 no-op），供在线策略维护状态。
+观察钩子：内核在准入成功/抢占回队/完成时回调 :meth:`AdmissionPolicy.on_admit` /
+:meth:`AdmissionPolicy.on_preempt` / :meth:`AdmissionPolicy.on_complete`（默认 no-op），供在线策略维护状态。
 """
 
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
+from collections import Counter
 from typing import Mapping, Sequence
 
 from ass.workload.schema import TraceRequest
@@ -45,6 +46,9 @@ class AdmissionPolicy(ABC):
 
     def on_complete(self, request: TraceRequest, now: float) -> None:
         """观察钩子：请求完成时由内核回调（默认 no-op）。"""
+
+    def on_preempt(self, request: TraceRequest, now: float) -> None:
+        """观察钩子：已准入请求被抢占并回队时回调（默认 no-op）。"""
 
 
 class FIFOAdmission(AdmissionPolicy):
@@ -106,15 +110,15 @@ class SessionChainAdmission(AdmissionPolicy):
 
     - 第一键把"完成在途会话"（前缀已建）排在"开新会话"之前——会话级
       最短剩余工作 + 前缀驻留保持；
-    - 第二键（前缀热度）续链内部按**前驱完成时间最近优先**：刚完成的
+    - 第二键（前缀热度）仅当会话所有已准入轮次都完成时，按**最近完成时间优先**：刚完成的
       会话前缀最热，优先准入把驻留换成命中（hit → 吞吐是重排影响
       均值 JCT 的唯一通道，排队守恒律之下其余重排只搬运等待）。
-      **在途未完成**的会话该键取 -inf、排在所有已续链之后——其前缀
+      **在途未完成（含抢占待重试）**的会话完成时间视为 -inf（排序键为 +inf），排在所有已完成续链之后——其前缀
       不完整（本轮输出仍在生成），提前准入下一轮会 miss 未完成部分
       并触发增长封顶路径，刻意压后是语义而非疏漏；
     - 第三键类内保持 FIFO，轮次局部性由到达序自然维持。
 
-    状态经 :meth:`on_admit` / :meth:`on_complete` 观察维护，不窥探缓存
+    状态经 :meth:`on_admit` / :meth:`on_preempt` / :meth:`on_complete` 观察维护，不窥探缓存
     内部；前缀被逐出视为概率事件（已见仍优先），误差交给实验度量。
 
     无会话结构负载（每请求独立会话）上所有候选同为"新会话"，退化为
@@ -127,15 +131,35 @@ class SessionChainAdmission(AdmissionPolicy):
     def __init__(self) -> None:
         self._admit_time: dict[str, float] = {}
         self._last_complete: dict[str, float] = {}
+        # Count logical unfinished rounds, including preempted rounds awaiting
+        # retry. A successful retry admission is not a new round.
+        self._unfinished: Counter[str] = Counter()
+        self._retry_pending: Counter[int] = Counter()
 
     def on_admit(self, request: TraceRequest, now: float) -> None:
-        self._admit_time[request.session_id] = now
-        # 新一轮在途 = 前缀重新不完整：旧轮的完成时间随之失效，否则在途
-        # 会话可凭旧轮热度越过前驱完成更晚的空闲续链
-        self._last_complete.pop(request.session_id, None)
+        session = request.session_id
+        self._admit_time[session] = now
+        identity = id(request)
+        if self._retry_pending[identity]:
+            self._retry_pending[identity] -= 1
+            if not self._retry_pending[identity]:
+                del self._retry_pending[identity]
+        else:
+            self._unfinished[session] += 1
+        # An unfinished round invalidates the historical completion heat.
+        self._last_complete.pop(session, None)
+
+    def on_preempt(self, request: TraceRequest, now: float) -> None:
+        # ServingSim requeues this exact request object; it is still unfinished.
+        self._retry_pending[id(request)] += 1
 
     def on_complete(self, request: TraceRequest, now: float) -> None:
-        self._last_complete[request.session_id] = now
+        session = request.session_id
+        if self._unfinished[session] > 1:
+            self._unfinished[session] -= 1
+            return
+        self._unfinished.pop(session, None)
+        self._last_complete[session] = now
 
     def order(self, queue: Sequence[TraceRequest], now: float) -> list[TraceRequest]:
         admit_time = self._admit_time

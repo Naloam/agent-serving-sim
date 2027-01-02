@@ -263,3 +263,142 @@ def test_session_chain_admits_continuation_before_earlier_first_turn() -> None:
     assert order.index("old") < order.index("new")  # 续链先于新会话
     records = {r.session_id: r for r in sim.collector.records}
     assert records["new"].queue_delay > records["old"].queue_delay
+
+
+def test_session_chain_overlapping_rounds_keep_continuation_cold() -> None:
+    policy = SessionChainAdmission()
+    b = make_request("b", 0.0, 0, 10, 10)
+    a1 = make_request("a", 2.0, 0, 10, 100)
+    a2 = make_request("a", 2.1, 0, 10, 1000, turn=2)
+    b2 = make_request("b", 2.2, 0, 10, 10, turn=2)
+    a3 = make_request("a", 2.3, 0, 10, 10, turn=3)
+    policy.on_admit(b, 0.0)
+    policy.on_complete(b, 1.0)
+    policy.on_admit(a1, 2.0)
+    policy.on_admit(a2, 2.1)
+    policy.on_complete(a1, 13.0)
+    assert policy.order([a3, b2], 13.0) == [b2, a3]
+    policy.on_complete(a2, 102.1)
+    assert policy.order([a3, b2], 102.1) == [a3, b2]
+
+
+def test_session_chain_serving_overlapping_rounds_admission_order() -> None:
+    requests = [
+        make_request("b", 0.0, 0, 10, 10),
+        make_request("a", 2.0, 0, 10, 100),
+        make_request("a", 2.1, 0, 10, 1000, turn=2),
+        make_request("b", 2.2, 0, 10, 10, turn=2),
+        make_request("a", 2.3, 0, 10, 10, turn=3),
+    ]
+    sim = ServingSim(
+        ServingConfig(cache_capacity_tokens=10_000, max_concurrent=2,
+                      prefill_tps=10, decode_tps=10),
+        admission=SessionChainAdmission(),
+    )
+    sim.submit_all(requests)
+    sim.run()
+    records = {(r.session_id, r.turn_id): r for r in sim.collector.records}
+    assert records["b", 2].admit_time == records["a", 1].completion_time
+    assert records["a", 3].admit_time >= records["b", 2].completion_time
+    assert records["a", 2].completion_time > records["a", 3].admit_time
+
+
+def test_session_chain_preempted_round_stays_cold_across_retries() -> None:
+    policy = SessionChainAdmission()
+    b = make_request("b", 0.0, 0, 10, 10)
+    a1 = make_request("a", 1.0, 0, 10, 100)
+    a2 = make_request("a", 1.1, 0, 10, 1000, turn=2)
+    b2 = make_request("b", 2.0, 0, 10, 10, turn=2)
+    a3 = make_request("a", 2.1, 0, 10, 10, turn=3)
+    policy.on_admit(b, 0.0)
+    policy.on_complete(b, 1.0)
+    policy.on_admit(a1, 1.0)
+    policy.on_admit(a2, 1.1)
+    policy.on_preempt(a2, 2.0)
+    policy.on_complete(a1, 3.0)
+    assert policy.order([a3, b2], 3.0) == [b2, a3]
+    policy.on_admit(a2, 4.0)
+    policy.on_preempt(a2, 5.0)
+    assert policy.order([a3, b2], 5.0) == [b2, a3]
+    policy.on_admit(a2, 6.0)
+    policy.on_complete(a2, 7.0)
+    assert policy.order([a3, b2], 7.0) == [a3, b2]
+    assert not policy._unfinished and not policy._retry_pending
+
+
+def test_session_chain_equal_requests_do_not_collapse_distinct_admissions() -> None:
+    for same_object in (True, False):
+        policy = SessionChainAdmission()
+        b = make_request("b", 0.0, 0, 10, 10)
+        a1 = make_request("a", 1.0, 0, 10, 100)
+        a2 = a1 if same_object else make_request("a", 1.0, 0, 10, 100)
+        b2 = make_request("b", 2.0, 0, 10, 10, turn=2)
+        a3 = make_request("a", 2.1, 0, 10, 10, turn=3)
+        policy.on_admit(b, 0.0)
+        policy.on_complete(b, 1.0)
+        policy.on_admit(a1, 1.0)
+        policy.on_admit(a2, 1.0)
+        policy.on_complete(a1, 3.0)
+        assert policy.order([a3, b2], 3.0) == [b2, a3]
+        policy.on_complete(a2, 4.0)
+        assert policy.order([a3, b2], 4.0) == [a3, b2]
+        assert not policy._unfinished
+
+
+def test_session_chain_serving_preempt_hook_balances_retries() -> None:
+    class RecordingChain(SessionChainAdmission):
+        def __init__(self) -> None:
+            super().__init__()
+            self.preempted: list[TraceRequest] = []
+            self.admitted: list[TraceRequest] = []
+
+        def on_admit(self, request: TraceRequest, now: float) -> None:
+            super().on_admit(request, now)
+            self.admitted.append(request)
+
+        def on_preempt(self, request: TraceRequest, now: float) -> None:
+            super().on_preempt(request, now)
+            self.preempted.append(request)
+
+    policy = RecordingChain()
+    first = make_request("s1", 0.0, 500, 500, 400)
+    second = make_request("s2", 1.0, 500, 500, 400)
+    sim = ServingSim(
+        ServingConfig(cache_capacity_tokens=1500, prefill_tps=1000.0,
+                      decode_tps=100.0, max_concurrent=4, decode_chunks=4),
+        admission=policy,
+    )
+    sim.submit_all([first, second])
+    sim.run()
+    assert sim.collector.summary()["preemptions"]["count"] == 1
+    assert policy.preempted == [second]
+    assert [id(r) for r in policy.admitted] == [id(first), id(second), id(second)]
+    assert len(sim.collector.records) == 2 and not sim.in_flight and not sim.waiting
+    assert not policy._unfinished and not policy._retry_pending
+    assert policy._last_complete["s2"] == sim.collector.records[-1].completion_time
+
+
+
+def test_legacy_admission_without_preempt_hook_still_replays() -> None:
+    class LegacyFIFO:
+        def order(self, queue, now):
+            return [queue[0]] if queue else []
+
+        def on_admit(self, request, now):
+            pass
+
+        def on_complete(self, request, now):
+            pass
+
+    sim = ServingSim(
+        ServingConfig(cache_capacity_tokens=1500, prefill_tps=1000.0,
+                      decode_tps=100.0, max_concurrent=4, decode_chunks=4),
+        admission=LegacyFIFO(),
+    )
+    sim.submit_all([
+        make_request("s1", 0.0, 500, 500, 400),
+        make_request("s2", 1.0, 500, 500, 400),
+    ])
+    sim.run()
+    assert sim.collector.summary()["preemptions"]["count"] == 1
+    assert len(sim.collector.records) == 2

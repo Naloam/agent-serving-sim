@@ -358,6 +358,10 @@ class ServingSim:
         )
         self.collector.record_cache_usage(now, self.tree.used_tokens)
         self._waiting.appendleft(victim.request)
+        # The new hook is optional for existing structural custom policies.
+        on_preempt = getattr(self.admission, "on_preempt", None)
+        if on_preempt is not None:
+            on_preempt(victim.request, now)
 
     def _evict_for(self, need: int, now: float) -> int:
         """逐个驱逐直到腾够空间；返回释放的 token 数。"""
