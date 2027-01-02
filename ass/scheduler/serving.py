@@ -224,8 +224,11 @@ class ServingSim:
             elif match.path:
                 leaf = match.path[-1]
             self.collector.record_cache_usage(now, self.tree.used_tokens)
-        hit_tokens = match.hit_tokens
-        prefill_unmatched = max(0, request.prompt.total - hit_tokens)
+        # Legacy full-key matching includes output KV for cache capacity and
+        # pin accounting. Only the prompt portion counts as a prefill hit;
+        # otherwise repeated or shortened prompts can report >100% hit rates.
+        hit_tokens = min(match.hit_tokens, request.prompt.total)
+        prefill_unmatched = request.prompt.total - hit_tokens
         evict_debt = (
             evict_freed / self.config.evict_tps
             if self.config.evict_tps is not None and evict_freed > 0

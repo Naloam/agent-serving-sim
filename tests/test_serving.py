@@ -144,3 +144,62 @@ def test_invalid_config_rejected() -> None:
         ServingConfig(cache_capacity_tokens=0)
     with pytest.raises(ValueError):
         ServingConfig(cache_capacity_tokens=100, max_concurrent=0)
+
+
+@pytest.mark.parametrize("arrival", [0.1, 10.0], ids=["overlap", "sequential"])
+def test_legacy_full_key_hits_only_count_prompt_tokens(arrival, tmp_path) -> None:
+    """完整 KV key 中的 output 匹配不是 prompt 命中；容量与生成时间不变。"""
+    import csv
+    import json
+
+    first = make_request("s1", 1, 0.0, system=5, history=0, new=5, output=100)
+    repeat = make_request("s1", 2, arrival, system=5, history=0, new=5, output=100)
+    sim = run([first, repeat])
+    by_turn = {record.turn_id: record for record in sim.collector.records}
+    assert by_turn[1].hit_tokens == 0
+    assert by_turn[2].hit_tokens == 10
+    assert by_turn[2].ttft == pytest.approx(0)
+    assert by_turn[2].jct == pytest.approx(1)
+    assert sim.tree.used_tokens == 110  # still cache the full legacy key
+    assert sim.collector.summary()["hit_rate"] == pytest.approx(0.5)
+    assert sim.collector.summary()["by_agent_type"]["coding"]["hit_rate"] == pytest.approx(0.5)
+    csv_path = tmp_path / "requests.csv"
+    json_path = tmp_path / "summary.json"
+    sim.collector.write_csv(csv_path)
+    sim.collector.write_json(json_path)
+    with csv_path.open() as handle:
+        rows = list(csv.DictReader(handle))
+    row = next(row for row in rows if row["turn_id"] == "2")
+    assert int(row["hit_tokens"]) == int(row["prompt_tokens"]) == 10
+    assert json.loads(json_path.read_text())["hit_rate"] == pytest.approx(0.5)
+
+
+def test_legacy_shrinking_prompt_preserves_full_key_capacity_match() -> None:
+    # Cached 150-token full key; second key is 60 prompt + 120 output.
+    # Capacity must use all 150 matched tokens rather than the 60 prompt hits.
+    config = ServingConfig(cache_capacity_tokens=180, prefill_tps=1000, decode_tps=100)
+    first = make_request("s1", 1, 0.0, system=10, history=0, new=90, output=50)
+    second = make_request("s1", 2, 10.0, system=10, history=0, new=50, output=120)
+    sim = run([first, second], config)
+    record = sim.collector.records[1]
+    assert record.hit_tokens == 60
+    assert record.ttft == pytest.approx(0)
+    assert record.jct == pytest.approx(1.2)
+    assert not record.uncached
+    assert sim.tree.used_tokens == 180
+    assert sim.collector.summary()["evictions"]["count"] == 0
+
+
+@pytest.mark.parametrize("chunks", [1, 4])
+def test_zero_prompt_never_counts_cached_output_as_hit(chunks) -> None:
+    config = ServingConfig(cache_capacity_tokens=1000, prefill_tps=1000,
+                           decode_tps=100, decode_chunks=chunks)
+    requests = [
+        make_request("s1", 1, 0.0, system=0, history=0, new=0, output=100),
+        make_request("s1", 2, 10.0, system=0, history=0, new=0, output=100),
+    ]
+    sim = run(requests, config)
+    assert all(r.prompt_tokens == r.hit_tokens == 0 for r in sim.collector.records)
+    assert sim.collector.summary()["hit_tokens"] == 0
+    assert sim.collector.summary()["hit_rate"] == 0
+    assert all(r.jct == pytest.approx(1.0) for r in sim.collector.records)

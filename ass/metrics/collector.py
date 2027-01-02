@@ -28,7 +28,7 @@ class RequestRecord:
     admit_time: float
     completion_time: float
     prompt_tokens: int
-    hit_tokens: int
+    hit_tokens: int  # prompt tokens reused; excludes output KV
     output_tokens: int
     ttft: float
     jct: float
