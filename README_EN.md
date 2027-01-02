@@ -9,6 +9,38 @@ The starting point is how agent traffic differs from chat: long multi-turn sessi
 
 ## Quick start
 
+### Try it in one command (CPU only)
+
+From a fresh checkout with **Python 3.13+**, no package installation, GPU,
+model, API key, trace download, or plotting dependencies are needed:
+
+```bash
+git clone https://github.com/Naloam/agent-serving-sim.git
+cd agent-serving-sim
+python -B -m ass.quickstart
+```
+
+The demo generates 96 synthetic requests (24 sessions, 4 turns, seed 42)
+and replays the **same** arrivals with LRU, TTL 5s and TTL 20s using
+a 20,000-token cache and a four-chunk decode model. Example output:
+
+```text
+Policy      Done  Hit rate  Mean JCT(s)  P95 JCT(s)  Peak tokens  Expired tokens
+LRU           96    78.25%        1.908       3.398        19982               0
+TTL 5s        96    59.14%        2.011       3.398        19971          127047
+TTL 20s       96    75.83%        1.921       3.398        19982           30682
+```
+
+Hit rate is the fraction of prompt tokens reused. JCT is simulated time
+under the configured analytical model, not measured GPU latency. Expired
+tokens count cumulative expiry, not peak occupancy. This small illustrative
+workload is not a benchmark or evidence that one policy wins generally.
+
+Explore the [notebook](examples/quickstart.ipynb) for plots, or [replay the bundled
+real trace](#reproduce-the-bundled-trace-replay-on-cpu) next.
+
+### Development setup
+
 ```bash
 python -m venv .venv            # venv lives in the project root
 .venv\Scripts\activate          # Windows; use `source .venv/bin/activate` on Unix

@@ -9,6 +9,34 @@ Agent 负载与传统 chat 负载的差异是本项目的出发点：多轮长�
 
 ## 快速开始
 
+### 一条命令体验（纯 CPU）
+
+克隆仓库后，使用 **Python 3.13+** 即可运行；无需安装第三方包、GPU、模型、API
+密钥、额外 trace 数据或绘图依赖：
+
+```bash
+git clone https://github.com/Naloam/agent-serving-sim.git
+cd agent-serving-sim
+python -B -m ass.quickstart
+```
+
+对同一份 96 请求的合成 trace（24 会话 × 4 轮，seed=42），使用 20,000 token
+缓存、4 段 decode，比较 LRU、TTL 5s、TTL 20s：
+
+```text
+Policy      Done  Hit rate  Mean JCT(s)  P95 JCT(s)  Peak tokens  Expired tokens
+LRU           96    78.25%        1.908       3.398        19982               0
+TTL 5s        96    59.14%        2.011       3.398        19971          127047
+TTL 20s       96    75.83%        1.921       3.398        19982           30682
+```
+
+命中率为复用的 prompt token 占比；JCT 是解析模型给出的模拟时间，不是 GPU 实测延迟；
+Expired tokens 为累计过期 token 数，并非峰值缓存占用。此小型示例不是通用性能基准，
+不代表某策略总是更优。下一步可打开 [Notebook](examples/quickstart.ipynb) 绘制图表，
+或运行后文的内置真实 trace 复现。
+
+### 开发环境
+
 ```bash
 python -m venv .venv            # venv 落在项目根
 .venv\Scripts\activate          # Windows；Unix 用 source .venv/bin/activate
